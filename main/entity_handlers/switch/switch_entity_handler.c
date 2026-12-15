@@ -10,6 +10,7 @@
 #include "assets/ha_ui_assets.h"
 #include "assets/mdi_symbol_def.h"
 #include "bsp_lcd.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "entity_handlers/ha_datetime_format.h"
 #include "esp_log.h"
 #include "screen/components/ha_relative_time_label.h"
@@ -230,6 +231,37 @@ static void switch_call_toggle(const char *entity_id, const char *source)
     else {
         ESP_LOGI(TAG, "%s switch.toggle sent for %s", source, entity_id);
     }
+}
+
+static void switch_call_power(const char *entity_id, bool on)
+{
+    const char *service = on ? "turn_on" : "turn_off";
+    if (!entity_id || !entity_id[0]) {
+        ESP_LOGW(TAG, "%s ignored: empty entity_id", service);
+        return;
+    }
+
+    esp_err_t err = app_ha_call_entity_service("switch", service, entity_id);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG,
+                 "switch.%s for %s failed to send: %s",
+                 service,
+                 entity_id,
+                 esp_err_to_name(err));
+    }
+    else {
+        ESP_LOGI(TAG, "switch.%s sent for %s", service, entity_id);
+    }
+}
+
+static void switch_power_buttons_changed(bool on, void *user_data)
+{
+    const entity_more_info_context_t *context = user_data;
+    if (!context || !context->snapshot.entity_id[0]) {
+        ESP_LOGW(TAG, "assumed power button tapped but context/entity_id is empty");
+        return;
+    }
+    switch_call_power(context->snapshot.entity_id, on);
 }
 
 static void switch_knob_y_anim_cb(void *var, int32_t v)
@@ -660,6 +692,33 @@ static esp_err_t switch_render_tile(ha_entity_store_t *store,
     return ESP_OK;
 }
 
+static void switch_build_assumed_power_buttons(lv_obj_t *parent,
+                                               const entity_more_info_context_t *context,
+                                               bool state_unknown)
+{
+    const bool unavailable = entity_handler_snapshot_is_service_unavailable(
+        &context->snapshot);
+    const bool is_on = !unavailable && switch_snapshot_is_on(&context->snapshot);
+
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_POWER,
+        .off_symbol = MDI_SYMBOL_POWER_OFF,
+        .on_active_color = SWITCH_TILE_ICON_ON,
+    };
+    lv_obj_t *control = ha_control_button_group_create(parent, &config);
+    if (!control) {
+        return;
+    }
+    if (bsp_lcd_is_landscape()) {
+        ha_control_button_group_set_height(control, SWITCH_TRACK_HEIGHT_LAND);
+    }
+    ha_control_button_group_set_state(control, !state_unknown, is_on);
+    ha_control_button_group_set_disabled(control, unavailable);
+    ha_control_button_group_set_change_cb(control,
+                                           switch_power_buttons_changed,
+                                           (void *)context);
+}
+
 static esp_err_t switch_render_more_info(
     const entity_more_info_context_t *context)
 {
@@ -669,7 +728,19 @@ static esp_err_t switch_render_more_info(
 
     lv_obj_t *content = switch_more_info_build_page(context);
     switch_build_state_block(content, context);
-    switch_build_control(content, context);
+
+    bool assumed_state = false;
+    ha_entity_store_get_attr_bool(context->store,
+                                  context->snapshot.entity_id,
+                                  "assumed_state",
+                                  &assumed_state);
+    const bool state_unknown = strcmp(context->snapshot.state, "unknown") == 0;
+    if (assumed_state || state_unknown) {
+        switch_build_assumed_power_buttons(content, context, state_unknown);
+    }
+    else {
+        switch_build_control(content, context);
+    }
     return ESP_OK;
 }
 

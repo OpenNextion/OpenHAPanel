@@ -28,9 +28,13 @@ typedef struct ha_ws_subscription {
     struct ha_ws_subscription *next;
     int id;
     char *event_type;
+    char *template_text;
     char **entity_ids;
     size_t entity_id_count;
     unsigned history_hours;
+    uint32_t template_timeout_seconds;
+    bool template_report_errors;
+    bool template_subscription;
     bool history_stream;
     ha_ws_event_cb_t event_cb;
     ha_ws_result_cb_t result_cb;
@@ -260,11 +264,13 @@ static ha_ws_subscription_t *ha_ws_alloc_subscription(ha_ws_client_t *client)
 static void ha_ws_clear_subscription(ha_ws_subscription_t *subscription)
 {
     free(subscription->event_type);
+    free(subscription->template_text);
     for (size_t i = 0; i < subscription->entity_id_count; i++) {
         free(subscription->entity_ids[i]);
     }
     free(subscription->entity_ids);
     subscription->event_type = NULL;
+    subscription->template_text = NULL;
     subscription->entity_ids = NULL;
     subscription->entity_id_count = 0;
 }
@@ -870,6 +876,24 @@ esp_err_t ha_ws_send_command(ha_ws_client_t *client,
     return err;
 }
 
+esp_err_t ha_ws_cancel_command(ha_ws_client_t *client, int id)
+{
+    if (!client || id <= 0) return ESP_ERR_INVALID_ARG;
+    if (xSemaphoreTakeRecursive(client->lock, pdMS_TO_TICKS(50)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    ha_ws_pending_cmd_t *pending = ha_ws_find_pending(client, id);
+    if (!pending || pending->is_subscription) {
+        xSemaphoreGiveRecursive(client->lock);
+        return ESP_ERR_NOT_FOUND;
+    }
+    ha_ws_result_cb_t cb = pending->cb;
+    void *user_ctx = pending->user_ctx;
+    ha_ws_remove_pending(client, pending);
+    xSemaphoreGiveRecursive(client->lock);
+    if (cb) cb(client, id, ESP_ERR_TIMEOUT, NULL, NULL, user_ctx);
+    return ESP_OK;
+}
+
 static esp_err_t ha_ws_simple_command(ha_ws_client_t *client,
                                       const char *type,
                                       ha_ws_result_cb_t cb,
@@ -1003,6 +1027,80 @@ esp_err_t ha_ws_subscribe_events(ha_ws_client_t *client,
     }
     xSemaphoreGiveRecursive(client->lock);
 
+    cJSON_Delete(message);
+    return err;
+}
+
+esp_err_t ha_ws_subscribe_template(ha_ws_client_t *client,
+                                   const char *template_text,
+                                   uint32_t timeout_seconds,
+                                   bool report_errors,
+                                   ha_ws_event_cb_t event_cb,
+                                   ha_ws_result_cb_t result_cb,
+                                   void *user_ctx,
+                                   int *subscription_id_out)
+{
+    ESP_RETURN_ON_FALSE(client && template_text && template_text[0] && event_cb,
+                        ESP_ERR_INVALID_ARG, TAG, "Invalid template subscription");
+    cJSON *message = cJSON_CreateObject();
+    if (!message) return ESP_ERR_NO_MEM;
+    if (!cJSON_AddStringToObject(message, "type", "render_template") ||
+        !cJSON_AddStringToObject(message, "template", template_text) ||
+        !cJSON_AddBoolToObject(message, "report_errors", report_errors) ||
+        (timeout_seconds > 0 &&
+         !cJSON_AddNumberToObject(message, "timeout", timeout_seconds))) {
+        cJSON_Delete(message);
+        return ESP_ERR_NO_MEM;
+    }
+
+    xSemaphoreTakeRecursive(client->lock, portMAX_DELAY);
+    if (!client->authenticated) {
+        xSemaphoreGiveRecursive(client->lock);
+        cJSON_Delete(message);
+        return HA_WS_ERR_NOT_AUTHENTICATED;
+    }
+    ha_ws_pending_cmd_t *pending = ha_ws_alloc_pending(client);
+    ha_ws_subscription_t *subscription = ha_ws_alloc_subscription(client);
+    if (!pending || !subscription) {
+        if (pending) ha_ws_remove_pending(client, pending);
+        if (subscription) ha_ws_remove_subscription(client, subscription);
+        xSemaphoreGiveRecursive(client->lock);
+        cJSON_Delete(message);
+        return ESP_ERR_NO_MEM;
+    }
+    subscription->template_text = ha_ws_psram_strdup(template_text);
+    if (!subscription->template_text) {
+        subscription->template_text = ha_ws_strdup(template_text);
+    }
+    if (!subscription->template_text) {
+        ha_ws_remove_subscription(client, subscription);
+        ha_ws_remove_pending(client, pending);
+        xSemaphoreGiveRecursive(client->lock);
+        cJSON_Delete(message);
+        return ESP_ERR_NO_MEM;
+    }
+    const int id = ++client->next_id;
+    cJSON_AddNumberToObject(message, "id", id);
+    subscription->id = id;
+    subscription->template_subscription = true;
+    subscription->template_timeout_seconds = timeout_seconds;
+    subscription->template_report_errors = report_errors;
+    subscription->event_cb = event_cb;
+    subscription->result_cb = result_cb;
+    subscription->user_ctx = user_ctx;
+    pending->is_subscription = true;
+    pending->id = id;
+    pending->cb = result_cb;
+    pending->user_ctx = user_ctx;
+
+    esp_err_t err = ha_ws_send_json_locked(client, message);
+    if (err != ESP_OK) {
+        ha_ws_remove_subscription(client, subscription);
+        ha_ws_remove_pending(client, pending);
+    } else if (subscription_id_out) {
+        *subscription_id_out = id;
+    }
+    xSemaphoreGiveRecursive(client->lock);
     cJSON_Delete(message);
     return err;
 }
@@ -1272,7 +1370,22 @@ static esp_err_t ha_ws_resubscribe_locked(ha_ws_client_t *client)
         if (!message) {
             return ESP_ERR_NO_MEM;
         }
-        if (subscription->history_stream) {
+        if (subscription->template_subscription) {
+            bool ok =
+                cJSON_AddStringToObject(message, "type", "render_template") &&
+                cJSON_AddStringToObject(message, "template",
+                                        subscription->template_text) &&
+                cJSON_AddBoolToObject(message, "report_errors",
+                                      subscription->template_report_errors);
+            if (ok && subscription->template_timeout_seconds > 0) {
+                ok = cJSON_AddNumberToObject(message, "timeout",
+                                             subscription->template_timeout_seconds) != NULL;
+            }
+            if (!ok) {
+                cJSON_Delete(message);
+                return ESP_ERR_NO_MEM;
+            }
+        } else if (subscription->history_stream) {
             if (!ha_ws_add_history_stream_fields(message,
                     (const char *const *)subscription->entity_ids,
                     subscription->entity_id_count,

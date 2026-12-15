@@ -2,7 +2,8 @@ import { cloneDeep } from 'lodash-es';
 import { writable } from 'svelte/store';
 import { shouldShowHassEntityIconBackground } from '@/constant';
 import { normalizeTileFeaturePosition, type TTileFeaturePosition } from '@/constant/tileFeaturePosition';
-import type { IHassScreenActionConfig, IHassScreenConfigBadge, IHassScreenConfigCard, IHassScreenConfigFeature, IHassScreenConfigItem } from '@/types/screenConfig';
+import type { IHassScreenActionConfig, IHassScreenConfigBadge, IHassScreenConfigCard, IHassScreenConfigFeature, IHassScreenConfigItem, THassScreenConfigProtocolItem } from '@/types/screenConfig';
+import { getStatisticsDaysToShow, resolveStatisticsTimeRange } from '@/utils/statisticsTimeRange';
 
 interface IScreenConfigStore {
     screens: IHassScreenConfigItem[];
@@ -24,12 +25,24 @@ function normalizeScreens(screens: IHassScreenConfigItem[]) {
     return screens.map((screen) => ({
         ...screen,
         columns: Number.isInteger(screen.columns) && screen.columns > 0 ? screen.columns : 1,
-        cards: screen.cards?.map((card) => ({ ...card, data: normalizeTileFeaturePosition({ ...card.data, full_width: card.data.full_width ?? true }) })),
+        cards: screen.cards?.map((card) => ({
+            ...card,
+            id: card.id ?? createScreenCardId(),
+            data: card.type === 'tile'
+                ? normalizeTileFeaturePosition({ ...card.data, full_width: card.data.full_width ?? true })
+                : card.type === 'statistics-graph'
+                    ? { ...card.data, time_range: resolveStatisticsTimeRange(card.data), days_to_show: getStatisticsDaysToShow(card.data) }
+                    : { ...card.data },
+        })),
     }));
 }
 
-export function setScreenConfigs(screens: IHassScreenConfigItem[]) {
-    screenConfigStore.set({ screens: cloneDeep(normalizeScreens(screens)) });
+export function setScreenConfigs(screens: THassScreenConfigProtocolItem[]) {
+    const webScreens = screens.map((screen) => ({
+        ...screen,
+        cards: screen.cards?.map((card) => ({ ...card, id: createScreenCardId() })),
+    }));
+    screenConfigStore.set({ screens: cloneDeep(normalizeScreens(webScreens)) });
 }
 
 export function updateScreenConfigs(screens: IHassScreenConfigItem[]) {
@@ -81,8 +94,8 @@ export function reorderScreenCards(index: number, sourceEntityId: string, target
         screens: store.screens.map((screen) => {
             if (screen.index !== index) return screen;
             const cards = cloneDeep(screen.cards ?? []);
-            const sourcePosition = cards.findIndex((card) => card.data.entity === sourceEntityId);
-            const targetPosition = cards.findIndex((card) => card.data.entity === targetEntityId);
+            const sourcePosition = cards.findIndex((card) => (card.id ?? card.data.entity) === sourceEntityId);
+            const targetPosition = cards.findIndex((card) => (card.id ?? card.data.entity) === targetEntityId);
             if (sourcePosition < 0 || targetPosition < 0) return screen;
 
             const [movedCard] = cards.splice(sourcePosition, 1);
@@ -98,8 +111,8 @@ export function addScreenCard(index: number, card: IHassScreenConfigCard) {
         screens: store.screens.map((screen) => {
             if (screen.index !== index) return screen;
             const cards = screen.cards ?? [];
-            if (cards.some((item) => item.data.entity === card.data.entity)) return screen;
-            return { ...screen, cards: [cloneDeep(card), ...cards] };
+            if (card.type === 'tile' && cards.some((item) => item.type === 'tile' && item.data.entity === card.data.entity)) return screen;
+            return { ...screen, cards: [cloneDeep({ ...card, id: card.id ?? createScreenCardId() }), ...cards] };
         }),
     }));
 }
@@ -120,8 +133,33 @@ export function removeScreenCard(index: number, entityId: string) {
     screenConfigStore.update((store) => ({
         ...store,
         screens: store.screens.map((screen) =>
-            screen.index === index ? { ...screen, cards: (screen.cards ?? []).filter((card) => card.data.entity !== entityId) } : screen,
+            screen.index === index ? { ...screen, cards: (screen.cards ?? []).filter((card) => card.id !== entityId && !(card.type === 'tile' && card.data.entity === entityId)) } : screen,
         ),
+    }));
+}
+
+function createScreenCardId() {
+    return globalThis.crypto?.randomUUID?.() ?? `card-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function updateScreenCardById(index: number, cardId: string, updates: Partial<IHassScreenConfigCard>) {
+    screenConfigStore.update((store) => ({
+        ...store,
+        screens: store.screens.map((screen) => screen.index !== index ? screen : {
+            ...screen,
+            cards: (screen.cards ?? []).map((card) => card.id === cardId
+                ? { ...card, ...cloneDeep(updates), id: card.id, data: { ...card.data, ...(updates.data ?? {}) } }
+                : card),
+        }),
+    }));
+}
+
+export function removeScreenCardById(index: number, cardId: string) {
+    screenConfigStore.update((store) => ({
+        ...store,
+        screens: store.screens.map((screen) => screen.index === index
+            ? { ...screen, cards: (screen.cards ?? []).filter((card) => card.id !== cardId) }
+            : screen),
     }));
 }
 

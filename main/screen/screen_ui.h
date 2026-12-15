@@ -9,6 +9,7 @@ extern "C" {
 #include <stddef.h>
 
 #include "esp_err.h"
+#include "ha_energy_store.h"
 #include "ha_entity_store_type.h"
 #include "lvgl.h"
 #include "screen_config.h"
@@ -50,6 +51,8 @@ void screen_ui_set_active_screen(int32_t screen_index);
 /** Show or hide the static device-information page. */
 void screen_ui_show_device_info(void);
 void screen_ui_hide_device_info(void);
+/** Keep the top-edge device-information gesture clear of modal screens. */
+void screen_ui_refresh_device_info_gesture_area(void);
 /** Reflow orientation-aware system overlays after the logical resolution changes. */
 void screen_ui_apply_orientation_layout(void);
 
@@ -79,6 +82,17 @@ size_t screen_ui_update_entity_all(const char *entity_id,
                                    const char *state);
 size_t screen_ui_refresh_entity_all(ha_entity_store_t *store,
                                     const char *entity_id);
+/** Refresh every rendered Energy card from its shared Store snapshot. */
+size_t screen_ui_refresh_energy_all(ha_energy_store_t *store);
+/** Notify every rendered subscriber in one Energy collection. */
+size_t screen_ui_refresh_energy_collection(const char *collection_key,
+                                           ha_energy_store_t *store);
+/** Update matching date selectors without scheduling another HA fetch. */
+void screen_ui_apply_energy_period(const char *collection_key,
+                                   time_t start, time_t end);
+/** Publish a user-selected inclusive range to every card in its collection. */
+void screen_ui_select_energy_period(const char *collection_key,
+                                    time_t start, time_t end);
 
 /** Rebind rendered badges and tiles to store. Pass NULL to release all subscriptions. */
 void screen_ui_set_entity_store(ha_entity_store_t *store);

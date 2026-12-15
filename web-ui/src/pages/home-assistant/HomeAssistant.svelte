@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onMount } from 'svelte';
     import { _ } from 'svelte-i18n';
-    import { link } from 'svelte-spa-router';
+    import { link } from '@/utils/spaNavigation';
     import { authStore } from '@/stores/auth';
     import { homeAssistantStore } from '@/stores/homeassistant';
     import { ROUTES_PATH } from '@/constant';

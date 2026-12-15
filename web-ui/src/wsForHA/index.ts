@@ -3,7 +3,7 @@ import { t } from 'svelte-i18n';
 import { haRegistryStore, setHassRegistryData, setHassRegistryError, setHassRegistryLoading, updateHassEntityState, updateHassRegistryData } from '@/stores/haRegistry';
 import { clearHassLightFavorites, setHassLightFavorites } from '@/stores/haLightFavorites';
 import { clearHassCoverFavorites, setHassCoverFavorites, type IHassCoverFavorites } from '@/stores/haCoverFavorites';
-import { appendHassHistoryStream, beginHassEntityHistory, clearHassHistory, failHassEntityHistory } from '@/stores/haHistory';
+import { appendHassHistoryStream, beginHassEntityHistory, clearHassHistory, failHassEntityHistory, parseHassHistoryPoints } from '@/stores/haHistory';
 import { homeAssistantStore } from '@/stores/homeassistant';
 import { languageStore } from '@/stores/language';
 import type {
@@ -228,14 +228,7 @@ class HomeAssistantWebSocket {
             subscription.off = this.onEvent<{ states?: Record<string, Array<{ s?: string; state?: string; lu?: number; last_updated?: string }>> }>(id, ({ event }) => {
                 const states = event?.states?.[entityId];
                 if (!Array.isArray(states)) return;
-                const points = states.flatMap((state) => {
-                    const rawValue = typeof state.s === 'string' ? state.s : state.state;
-                    const value = rawValue?.trim() ? Number(rawValue) : NaN;
-                    const parsed = Date.parse(state.last_updated ?? '');
-                    const timestamp = Number.isFinite(parsed) ? parsed : (typeof state.lu === 'number' ? state.lu * 1000 : NaN);
-                    return Number.isFinite(value) && Number.isFinite(timestamp) ? [{ value, timestamp }] : [];
-                });
-                appendHassHistoryStream(entityId, points);
+                appendHassHistoryStream(entityId, parseHassHistoryPoints(states));
             });
         } catch (error) {
             subscription.id = null;

@@ -4,6 +4,8 @@
 
 #include "app.h"
 #include "assets/ha_ui_assets.h"
+#include "assets/mdi_symbol_def.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "common/ha_control_toggle/ha_control_toggle.h"
 #include "esp_log.h"
 
@@ -112,13 +114,47 @@ static void rebuild_icon(lv_obj_t *toggle, bool on)
     }
 }
 
-static esp_err_t switch_feature_create(entity_feature_instance_t *instance)
+typedef enum {
+    SWITCH_TOGGLE_CONTROL_TOGGLE = 0,
+    SWITCH_TOGGLE_CONTROL_BUTTONS = 1,
+} switch_toggle_control_t;
+
+static switch_toggle_control_t switch_toggle_control_type(lv_obj_t *host)
 {
-    if (!instance || !instance->host || !instance->entity_id ||
-        !instance->config ||
-        instance->config->type != SCREEN_FEATURE_TOGGLE) {
-        return ESP_ERR_INVALID_ARG;
+    return (switch_toggle_control_t)(uintptr_t)lv_obj_get_user_data(host);
+}
+
+static void switch_toggle_set_control_type(lv_obj_t *host,
+                                           switch_toggle_control_t type)
+{
+    lv_obj_set_user_data(host, (void *)(uintptr_t)type);
+}
+
+static bool switch_toggle_uses_buttons(ha_entity_store_t *store,
+                                       const char *entity_id,
+                                       const ha_entity_snapshot_t *snapshot)
+{
+    if (!snapshot) {
+        return false;
     }
+    bool assumed_state = false;
+    if (store && entity_id) {
+        ha_entity_store_get_attr_bool(store, entity_id, "assumed_state",
+                                      &assumed_state);
+    }
+    return assumed_state || strcmp(snapshot->state, "unknown") == 0;
+}
+
+static void switch_delete_control(entity_feature_instance_t *instance)
+{
+    if (instance->control) {
+        lv_obj_delete(instance->control);
+        instance->control = NULL;
+    }
+}
+
+static esp_err_t switch_create_toggle(entity_feature_instance_t *instance)
+{
     instance->control = ha_control_toggle_create(instance->host);
     if (!instance->control) {
         return ESP_ERR_NO_MEM;
@@ -138,26 +174,97 @@ static esp_err_t switch_feature_create(entity_feature_instance_t *instance)
     return ESP_OK;
 }
 
+static esp_err_t switch_create_buttons(entity_feature_instance_t *instance)
+{
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_POWER,
+        .off_symbol = MDI_SYMBOL_POWER_OFF,
+        .on_active_color = 0xFFC107,
+        .feature_mode = true,
+    };
+    instance->control = ha_control_button_group_create(instance->host, &config);
+    if (!instance->control) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_control_button_group_set_disabled(instance->control, true);
+    ha_control_button_group_set_change_cb(instance->control, toggle_changed,
+                                          instance);
+    return ESP_OK;
+}
+
+static esp_err_t switch_feature_create(entity_feature_instance_t *instance)
+{
+    if (!instance || !instance->host || !instance->entity_id ||
+        !instance->config ||
+        instance->config->type != SCREEN_FEATURE_TOGGLE) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    switch_toggle_set_control_type(instance->host, SWITCH_TOGGLE_CONTROL_TOGGLE);
+    return switch_create_toggle(instance);
+}
+
 static void switch_feature_update(entity_feature_instance_t *instance,
                                   ha_entity_store_t *store,
                                   const ha_entity_snapshot_t *snapshot)
 {
-    if (!instance || !instance->control) {
+    if (!instance || !instance->host) {
         return;
     }
     const bool available = store && snapshot &&
                            !entity_handler_snapshot_is_unavailable(snapshot);
-    const bool on = available && strcmp(snapshot->state, "on") == 0;
-    ha_control_toggle_set_active_color(instance->control,
-                                       lv_color_hex(0xFFC107));
-    ha_control_toggle_set_value(instance->control, on, LV_ANIM_ON);
-    ha_control_toggle_set_disabled(instance->control, !available);
-    rebuild_icon(instance->control, on);
+    const bool on = available && snapshot &&
+                    strcmp(snapshot->state, "on") == 0;
+
+    const bool use_buttons = switch_toggle_uses_buttons(store,
+                                                        instance->entity_id,
+                                                        snapshot);
+    const switch_toggle_control_t current =
+        switch_toggle_control_type(instance->host);
+    if (use_buttons && current != SWITCH_TOGGLE_CONTROL_BUTTONS) {
+        switch_delete_control(instance);
+        if (switch_create_buttons(instance) != ESP_OK) {
+            return;
+        }
+        switch_toggle_set_control_type(instance->host,
+                                       SWITCH_TOGGLE_CONTROL_BUTTONS);
+    } else if (!use_buttons && current != SWITCH_TOGGLE_CONTROL_TOGGLE) {
+        switch_delete_control(instance);
+        if (switch_create_toggle(instance) != ESP_OK) {
+            return;
+        }
+        switch_toggle_set_control_type(instance->host,
+                                       SWITCH_TOGGLE_CONTROL_TOGGLE);
+    }
+
+    if (!instance->control) {
+        return;
+    }
+    if (use_buttons) {
+        const bool state_unknown = snapshot &&
+                                   strcmp(snapshot->state, "unknown") == 0;
+        ha_control_button_group_set_state(instance->control,
+                                          !state_unknown, on);
+        ha_control_button_group_set_disabled(
+            instance->control,
+            entity_handler_snapshot_is_service_unavailable(snapshot));
+    } else {
+        ha_control_toggle_set_active_color(instance->control,
+                                           lv_color_hex(0xFFC107));
+        ha_control_toggle_set_value(instance->control, on, LV_ANIM_ON);
+        ha_control_toggle_set_disabled(instance->control, !available);
+        rebuild_icon(instance->control, on);
+    }
 }
 
 static void switch_feature_apply_theme(entity_feature_instance_t *instance)
 {
-    if (instance && instance->control) {
+    if (!instance || !instance->control) {
+        return;
+    }
+    if (switch_toggle_control_type(instance->host) ==
+        SWITCH_TOGGLE_CONTROL_BUTTONS) {
+        ha_control_button_group_refresh_theme(instance->control);
+    } else {
         ha_control_toggle_refresh_theme(instance->control);
     }
 }

@@ -1,8 +1,10 @@
 #include "screen_validate.h"
 
 #include <string.h>
+#include <math.h>
 
 #include "esp_log.h"
+#include "screen_schema.h"
 
 static const char *TAG = "screen_validate";
 
@@ -263,6 +265,195 @@ static esp_err_t validate_tile_card_data(const cJSON *data)
     return ESP_OK;
 }
 
+static esp_err_t validate_statistics_graph_card_data(const cJSON *data)
+{
+    const char *periods[] = {"5minute", "hour", "day", "week", "month", "year", "auto"};
+    const char *charts[] = {"line", "line-stack", "bar", "bar-stack"};
+    const char *types[] = {"change", "state", "sum", "min", "max", "mean"};
+    const cJSON *entities = cJSON_GetObjectItemCaseSensitive(data, "entities");
+    const cJSON *period = cJSON_GetObjectItemCaseSensitive(data, "period");
+    const cJSON *chart = cJSON_GetObjectItemCaseSensitive(data, "chart_type");
+    const cJSON *stat_types = cJSON_GetObjectItemCaseSensitive(data, "stat_types");
+    if (!cJSON_IsArray(entities) || cJSON_GetArraySize(entities) < 1 ||
+        cJSON_GetArraySize(entities) > 12) return ESP_FAIL;
+    const cJSON *item = NULL;
+    cJSON_ArrayForEach(item, entities) {
+        if (!is_string_value(item) || strncmp(item->valuestring, "sensor.", 7) != 0 ||
+            !item->valuestring[7]) return ESP_FAIL;
+    }
+    if (!is_optional_null(period) &&
+        (!is_string_value(period) || !string_in_list(period->valuestring,
+            periods, sizeof(periods) / sizeof(periods[0])))) return ESP_FAIL;
+    if (!is_optional_null(chart) &&
+        (!is_string_value(chart) || !string_in_list(chart->valuestring,
+            charts, sizeof(charts) / sizeof(charts[0])))) return ESP_FAIL;
+    if (!is_optional_null(stat_types)) {
+        if (is_string_value(stat_types)) {
+            if (!string_in_list(stat_types->valuestring, types,
+                sizeof(types) / sizeof(types[0]))) return ESP_FAIL;
+        } else {
+            if (!cJSON_IsArray(stat_types) || cJSON_GetArraySize(stat_types) < 1 ||
+                cJSON_GetArraySize(stat_types) > 6) return ESP_FAIL;
+            cJSON_ArrayForEach(item, stat_types) {
+                if (!is_string_value(item) || !string_in_list(item->valuestring,
+                    types, sizeof(types) / sizeof(types[0]))) return ESP_FAIL;
+            }
+        }
+    }
+    if (validate_optional_string(data, "title") != ESP_OK ||
+        validate_optional_string(data, "unit") != ESP_OK ||
+        validate_optional_bool(data, "fit_y_data") != ESP_OK ||
+        validate_optional_bool(data, "logarithmic_scale") != ESP_OK ||
+        validate_optional_bool(data, "hide_legend") != ESP_OK) return ESP_FAIL;
+    const cJSON *days = cJSON_GetObjectItemCaseSensitive(data, "days_to_show");
+    if (!is_optional_null(days) && (!cJSON_IsNumber(days) ||
+        !isfinite(days->valuedouble))) {
+        ESP_LOGE(TAG, "Invalid statistics-graph days_to_show");
+        return ESP_FAIL;
+    }
+    const char *bounds[] = {"min_y_axis", "max_y_axis"};
+    for (size_t i = 0; i < 2; i++) {
+        item = cJSON_GetObjectItemCaseSensitive(data, bounds[i]);
+        if (!is_optional_null(item) && !cJSON_IsNumber(item)) return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+static bool energy_collection_key_is_valid(const char *key)
+{
+    if (!key) {
+        return false;
+    }
+
+    const size_t length = strlen(key);
+    const size_t prefix_length = strlen(SCREEN_ENERGY_COLLECTION_KEY_PREFIX);
+    if (length < prefix_length || length > SCREEN_ENERGY_COLLECTION_KEY_MAX_LEN ||
+        strncmp(key, SCREEN_ENERGY_COLLECTION_KEY_PREFIX, prefix_length) != 0) {
+        return false;
+    }
+
+    for (size_t i = 0; i < length; i++) {
+        const char c = key[i];
+        if (!((c >= 'a' && c <= 'z') ||
+              (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static esp_err_t validate_energy_sources_table_card_data(const cJSON *data)
+{
+    const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
+    if (!is_optional_null(title) &&
+        (!is_string_value(title) || strlen(title->valuestring) > SCREEN_ENERGY_TITLE_MAX_LEN)) {
+        ESP_LOGE(TAG, "Invalid energy sources table title");
+        return ESP_FAIL;
+    }
+
+    const cJSON *types = cJSON_GetObjectItemCaseSensitive(data, "types");
+    if (!is_optional_null(types)) {
+        if (!cJSON_IsArray(types)) {
+            ESP_LOGE(TAG, "Invalid energy sources table types");
+            return ESP_FAIL;
+        }
+
+        const char *allowed[] = {
+            SCREEN_ENERGY_TYPE_NAME_GRID,
+            SCREEN_ENERGY_TYPE_NAME_SOLAR,
+            SCREEN_ENERGY_TYPE_NAME_BATTERY,
+            SCREEN_ENERGY_TYPE_NAME_HOME,
+            SCREEN_ENERGY_TYPE_NAME_GAS,
+            SCREEN_ENERGY_TYPE_NAME_WATER,
+        };
+        const cJSON *type = NULL;
+        cJSON_ArrayForEach(type, types)
+        {
+            if (!is_string_value(type) ||
+                !string_in_list(type->valuestring, allowed, sizeof(allowed) / sizeof(allowed[0]))) {
+                ESP_LOGE(TAG, "Invalid energy sources table source type");
+                return ESP_FAIL;
+            }
+        }
+    }
+
+    if (validate_optional_bool(data, "show_only_totals") != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    const cJSON *collection_key = cJSON_GetObjectItemCaseSensitive(data, "collection_key");
+    if (!is_optional_null(collection_key) &&
+        (!is_string_value(collection_key) ||
+         (collection_key->valuestring[0] != '\0' &&
+          !energy_collection_key_is_valid(collection_key->valuestring)))) {
+        if (is_string_value(collection_key)) {
+            ESP_LOGE(TAG, "Invalid energy card collection key: '%.*s'",
+                     SCREEN_ENERGY_COLLECTION_KEY_MAX_LEN,
+                     collection_key->valuestring);
+        } else {
+            ESP_LOGE(TAG, "Invalid energy card collection key type");
+        }
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
+static esp_err_t validate_energy_distribution_card_data(const cJSON *data)
+{
+    const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
+    if (!is_optional_null(title) &&
+        (!is_string_value(title) ||
+         strlen(title->valuestring) > SCREEN_ENERGY_TITLE_MAX_LEN)) {
+        ESP_LOGE(TAG, "Invalid energy distribution title");
+        return ESP_FAIL;
+    }
+
+    const cJSON *collection_key =
+        cJSON_GetObjectItemCaseSensitive(data, "collection_key");
+    if (!is_optional_null(collection_key)) {
+        if (!is_string_value(collection_key) ||
+            (collection_key->valuestring[0] != '\0' &&
+             !energy_collection_key_is_valid(collection_key->valuestring))) {
+            ESP_LOGE(TAG, "Invalid energy distribution collection key");
+            return ESP_FAIL;
+        }
+    }
+
+    return ESP_OK;
+}
+
+static esp_err_t validate_energy_usage_graph_card_data(const cJSON *data)
+{
+    const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
+    const cJSON *key = cJSON_GetObjectItemCaseSensitive(data, "collection_key");
+    if (!is_optional_null(title) &&
+        (!is_string_value(title) || strlen(title->valuestring) > SCREEN_ENERGY_TITLE_MAX_LEN))
+        return ESP_FAIL;
+    if (!is_optional_null(key) &&
+        (!is_string_value(key) ||
+         (key->valuestring[0] != '\0' &&
+          !energy_collection_key_is_valid(key->valuestring))))
+        return ESP_FAIL;
+    if (validate_optional_bool(data, "combine_sources") != ESP_OK ||
+        validate_optional_bool(data, "show_legend") != ESP_OK ||
+        validate_optional_bool(data, "expand_legend") != ESP_OK)
+        return ESP_FAIL;
+    return ESP_OK;
+}
+
+static esp_err_t validate_energy_date_selection_card_data(const cJSON *data)
+{
+    if (validate_optional_string(data, "collection_key") != ESP_OK ||
+        validate_optional_string(data, "vertical_opening_direction") != ESP_OK ||
+        validate_optional_string(data, "opening_direction") != ESP_OK) {
+        return ESP_FAIL;
+    }
+
+    return ESP_OK;
+}
+
 static esp_err_t validate_card(const cJSON *card)
 {
     if (!cJSON_IsObject(card)) {
@@ -277,11 +468,26 @@ static esp_err_t validate_card(const cJSON *card)
         return ESP_FAIL;
     }
 
-    if (strcmp(type->valuestring, "heading") == 0) {
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_HEADING) == 0) {
         return validate_heading_card_data(data);
     }
-    if (strcmp(type->valuestring, "tile") == 0) {
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_TILE) == 0) {
         return validate_tile_card_data(data);
+    }
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_STATISTICS_GRAPH) == 0) {
+        return validate_statistics_graph_card_data(data);
+    }
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_ENERGY_SOURCES_TABLE) == 0) {
+        return validate_energy_sources_table_card_data(data);
+    }
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_ENERGY_DISTRIBUTION) == 0) {
+        return validate_energy_distribution_card_data(data);
+    }
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_ENERGY_USAGE_GRAPH) == 0) {
+        return validate_energy_usage_graph_card_data(data);
+    }
+    if (strcmp(type->valuestring, SCREEN_CARD_TYPE_NAME_ENERGY_DATE_SELECTION) == 0) {
+        return validate_energy_date_selection_card_data(data);
     }
 
     ESP_LOGE(TAG, "Unsupported card type: %s", type->valuestring);

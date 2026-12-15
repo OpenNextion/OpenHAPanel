@@ -20,6 +20,8 @@ lv_obj_t *ha_control_slider_create(lv_obj_t *parent);
 /** Set the outer track radius in pixels (clamped to 0-28). Default: 12.
  * The inner fill end keeps its 8px radius. */
 void ha_control_slider_set_radius(lv_obj_t *obj, int32_t radius);
+/** Set the visible fill width at the 1% endpoint. Default: 25px. */
+void ha_control_slider_set_min_fill_width(lv_obj_t *obj, int32_t width);
 void ha_control_slider_set_value(lv_obj_t *obj, uint8_t percent,
                                  lv_anim_enable_t animate);
 void ha_control_slider_set_active_color(lv_obj_t *obj, lv_color_t color);
@@ -37,8 +39,8 @@ void ha_control_slider_set_background_color(lv_obj_t *obj, lv_color_t color);
 void ha_control_slider_use_auto_background(lv_obj_t *obj);
 /** Enable a strictly-linear fill that grows from the track's left inner edge
  * by percentage (a low value shrinks it to a tiny stub). Disabled by default,
- * where the fill keeps the fixed 24px end-cap used by brightness/cover/light.
- * @see BRIGHTNESS_END_CAP in ha_control_slider.c */
+ * where the fill keeps the configured minimum visible width.
+ * @see ha_control_slider_set_min_fill_width() */
 void ha_control_slider_set_linear_fill(lv_obj_t *obj, bool linear);
 void ha_control_slider_set_power(lv_obj_t *obj, bool on);
 void ha_control_slider_set_disabled(lv_obj_t *obj, bool disabled);

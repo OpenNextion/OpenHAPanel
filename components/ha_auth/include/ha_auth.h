@@ -29,6 +29,8 @@ typedef enum {
     HA_AUTH_EVENT_STATUS_CHANGED,
     /** The current HA WebSocket must be released for an exclusive auth operation. */
     HA_AUTH_EVENT_CONNECTION_SUSPEND_REQUESTED,
+    /** The application-owned HA data connection has stopped and released its resources. */
+    HA_AUTH_EVENT_CONNECTION_SUSPENDED,
     /** A newly created long-lived token was verified and persisted. */
     HA_AUTH_EVENT_LONG_LIVED_TOKEN_CREATED,
 } ha_auth_event_id_t;
@@ -107,6 +109,8 @@ esp_err_t ha_auth_get_connection_info(ha_auth_connection_info_t *info);
 
 /** Update authorization status from the application-owned HA WebSocket. */
 void ha_auth_handle_ws_event(ha_ws_event_t event);
+/** Confirm that the application-owned HA data connection is fully stopped. */
+esp_err_t ha_auth_confirm_connection_suspended(void);
 esp_err_t ha_auth_update_url(const char *hass_url,
                              ha_auth_update_url_cb_t callback,
                              void *user_ctx,

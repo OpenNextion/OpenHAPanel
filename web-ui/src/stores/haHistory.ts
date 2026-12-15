@@ -2,7 +2,17 @@ import { writable } from 'svelte/store';
 
 export interface IHassHistoryPoint {
     timestamp: number;
-    value: number;
+    value: number | null;
+}
+
+export function parseHassHistoryPoints(states: readonly { s?: string; state?: string; lu?: number; last_updated?: string }[]): IHassHistoryPoint[] {
+    return states.flatMap((state) => {
+        const rawValue = typeof state.s === 'string' ? state.s : state.state;
+        const value = rawValue?.trim() ? Number(rawValue) : NaN;
+        const parsed = Date.parse(state.last_updated ?? '');
+        const timestamp = Number.isFinite(parsed) ? parsed : (typeof state.lu === 'number' ? state.lu * 1000 : NaN);
+        return Number.isFinite(timestamp) ? [{ value: Number.isFinite(value) ? value : null, timestamp }] : [];
+    });
 }
 
 interface IHassHistoryEntry {

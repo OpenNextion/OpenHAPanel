@@ -20,12 +20,12 @@
 #include "sensor_entity_handler.h"
 
 #define SENSOR_TREND_DEFAULT_HOURS 24
-#define SENSOR_TREND_REQUEST_RETRY_SECONDS 60
 #define SENSOR_TREND_RETRY_POLL_MS 5000
 #define SENSOR_TREND_RENDER_DELAY_MS 200
 #define SENSOR_TREND_MIN_VALID_EPOCH 1577836800 /* 2020-01-01 UTC */
 
 static const char *TAG = "sensor_feature_handler";
+static const uint8_t s_trend_retry_seconds[] = {5, 15, 30, 60};
 
 typedef struct {
     lv_obj_t *graph;
@@ -47,6 +47,7 @@ typedef struct {
     time_t last_render_minute;
     int32_t last_graph_width;
     int hours;
+    uint8_t retry_failures;
     bool detail;
     bool last_value_valid;
     bool loaded;
@@ -125,7 +126,7 @@ static void trend_stream_result_cb(ha_ws_client_t *client, int id,
                                    esp_err_t err, const cJSON *result,
                                    const cJSON *error, void *user_ctx)
 {
-    (void)id; (void)result; (void)error;
+    (void)client; (void)id; (void)result; (void)error;
     sensor_trend_state_t *state = user_ctx;
     xSemaphoreTake(state->incoming_lock, portMAX_DELAY);
     if (err == ESP_OK) {
@@ -134,8 +135,11 @@ static void trend_stream_result_cb(ha_ws_client_t *client, int id,
         state->incoming_event = false;
         state->incoming_overflow = false;
         state->stream_failed = false;
+        state->retry_failures = 0;
     } else {
-        state->stream_failed = ha_ws_is_authenticated(client);
+        state->stream_failed = true;
+        if (state->retry_failures < sizeof(s_trend_retry_seconds))
+            state->retry_failures++;
     }
     xSemaphoreGive(state->incoming_lock);
 }
@@ -399,28 +403,36 @@ static void subscribe_history(sensor_trend_state_t *state)
         now <= (time_t)state->hours * 60 * 60) return;
     xSemaphoreTake(state->incoming_lock, portMAX_DELAY);
     const bool failed = state->stream_failed;
+    const uint8_t failures = state->retry_failures;
     xSemaphoreGive(state->incoming_lock);
     if (state->subscribed && !failed) return;
     const int64_t attempt_us = esp_timer_get_time();
+    unsigned retry_seconds = failures
+        ? s_trend_retry_seconds[failures - 1] : 60;
     if (state->last_attempt_us > 0 &&
         attempt_us - state->last_attempt_us <
-            (int64_t)SENSOR_TREND_REQUEST_RETRY_SECONDS * 1000000) return;
+            (int64_t)retry_seconds * 1000000) return;
     if (state->subscribed) {
         app_ha_unsubscribe_trend_history(trend_stream_event_cb, state);
         state->subscribed = false;
     }
     state->last_attempt_us = attempt_us;
+    xSemaphoreTake(state->incoming_lock, portMAX_DELAY);
+    state->stream_failed = false;
+    xSemaphoreGive(state->incoming_lock);
     const esp_err_t err = app_ha_subscribe_trend_history(
         state->entity_id, (unsigned)state->hours,
         trend_stream_event_cb, trend_stream_result_cb, state, NULL);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Cannot subscribe to history for %s: %s",
                  state->entity_id, esp_err_to_name(err));
+        xSemaphoreTake(state->incoming_lock, portMAX_DELAY);
+        state->stream_failed = true;
+        if (state->retry_failures < sizeof(s_trend_retry_seconds))
+            state->retry_failures++;
+        xSemaphoreGive(state->incoming_lock);
     } else {
         state->subscribed = true;
-        xSemaphoreTake(state->incoming_lock, portMAX_DELAY);
-        state->stream_failed = false;
-        xSemaphoreGive(state->incoming_lock);
     }
 }
 

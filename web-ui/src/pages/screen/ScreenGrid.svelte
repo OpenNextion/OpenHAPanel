@@ -35,7 +35,7 @@
         onAddBadge: (screenIndex: number) => void;
         onAddEntity: (screenIndex: number) => void;
         onBadgeSettings: (screenIndex: number, entityId: string) => void;
-        onEntitySettings: (screenIndex: number, entityId: string) => void;
+        onEntitySettings: (screenIndex: number, cardId: string) => void;
         onReorderScreens: (screens: IHassScreenConfigItem[]) => void;
         onReorderBadges: (screenIndex: number, badges: IHassScreenConfigBadge[]) => void;
         onReorderCards: (screenIndex: number, cards: IHassScreenConfigCard[]) => void;
@@ -107,7 +107,7 @@
                     onAddBadge={() => onAddBadge(screen.index)}
                     onAddEntity={() => onAddEntity(screen.index)}
                     onBadgeSettings={(entityId) => onBadgeSettings(screen.index, entityId)}
-                    onEntitySettings={(entityId) => onEntitySettings(screen.index, entityId)}
+                    onEntitySettings={(cardId) => onEntitySettings(screen.index, cardId)}
                     onReorderBadges={(badges) => onReorderBadges(screen.index, badges)}
                     onReorderCards={(cards) => onReorderCards(screen.index, cards)}
                 />

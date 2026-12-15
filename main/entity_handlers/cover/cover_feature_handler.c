@@ -21,7 +21,7 @@ static const char *TAG = "cover_feature_handler";
 #define COVER_FEATURE_SET_POSITION  (1U << 2)
 #define COVER_FEATURE_STOP          (1U << 3)
 
-#define COVER_FEATURE_BUTTON_RADIUS      20
+#define COVER_FEATURE_BUTTON_RADIUS      12
 #define COVER_FEATURE_BUTTON_GAP         8
 
 #define COVER_FEATURE_CONTROL_AVAILABLE_BG 0x242424
@@ -39,7 +39,7 @@ static const char *TAG = "cover_feature_handler";
 #define COVER_FEATURE_POSITION_ACTIVE_LIGHT       0x926BC7
 #define COVER_FEATURE_POSITION_DISABLED_DARK      0x6F6F6F
 #define COVER_FEATURE_POSITION_DISABLED_LIGHT     0xBDBDBD
-#define COVER_FEATURE_POSITION_MIN_PERCENT        4
+#define COVER_FEATURE_POSITION_MIN_PERCENT        1
 
 #define COVER_FEATURE_FAVORITE_CLOSED_BG          0x9E9E9E
 #define COVER_FEATURE_FAVORITE_OPEN_BG            0x926BC7
@@ -614,6 +614,7 @@ static esp_err_t cover_create_position(entity_feature_instance_t *instance)
     if (!instance->control) {
         return ESP_ERR_NO_MEM;
     }
+    ha_control_slider_set_min_fill_width(instance->control, 16);
     ha_control_slider_set_disabled(instance->control, true);
     ha_control_slider_set_change_cb(instance->control, cover_position_changed,
                                     instance);

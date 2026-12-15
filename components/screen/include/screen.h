@@ -46,6 +46,17 @@ esp_err_t screen_get_configured_entity_ids(char ***entity_ids_out,
                                            size_t *entity_id_count_out);
 void screen_free_entity_ids(char **entity_ids, size_t entity_id_count);
 
+/** Return how many Energy Sources Table cards are present in screen.json. */
+esp_err_t screen_get_energy_sources_table_card_count(size_t *card_count_out);
+/** Return unique collection keys used by Energy data cards. */
+esp_err_t screen_get_energy_collection_keys(
+    char ***keys_out, size_t *key_count_out);
+/** Free keys returned by screen_get_energy_collection_keys. */
+void screen_free_energy_collection_keys(char **keys, size_t key_count);
+
+/** Return how many Energy Distribution cards are present in screen.json. */
+esp_err_t screen_get_energy_distribution_card_count(size_t *card_count_out);
+
 /**
  * Remove every badge and tile-card reference to any supplied entity ID and
  * persist the updated configuration. A single entity may be removed from

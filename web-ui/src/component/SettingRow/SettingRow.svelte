@@ -2,7 +2,7 @@
     import { getContext } from 'svelte';
     import type { Snippet } from 'svelte';
     import SvgIcon from '../Icon/SvgIcon.svelte';
-    import { push } from 'svelte-spa-router';
+    import { push } from '@/utils/spaNavigation';
 
     interface SettingRow {
         title: string

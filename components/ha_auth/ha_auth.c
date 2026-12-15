@@ -32,7 +32,7 @@
 #define HA_AUTH_OAUTH_TIMEOUT_SECONDS 300
 #define HA_AUTH_HTTP_TIMEOUT_MS 15000
 #define HA_AUTH_WS_TIMEOUT_MS 20000
-#define HA_AUTH_UPDATE_URL_SLOT_TIMEOUT_MS 3000
+#define HA_AUTH_CONNECTION_SUSPEND_TIMEOUT_MS 15000
 #define HA_AUTH_UPDATE_URL_VERIFY_TIMEOUT_MS 12000
 #define HA_AUTH_WORKER_STACK_SIZE (16 * 1024)
 #define HA_AUTH_UPDATE_URL_WORKER_STACK_SIZE (6 * 1024)
@@ -45,6 +45,7 @@
 
 #define HA_AUTH_WORKER_EVENT_SUCCESS BIT0
 #define HA_AUTH_WORKER_EVENT_FAILED BIT1
+#define HA_AUTH_CONNECTION_SUSPENDED_BIT BIT0
 
 ESP_EVENT_DEFINE_BASE(HA_AUTH_EVENT);
 
@@ -97,10 +98,12 @@ typedef struct {
 typedef struct {
     SemaphoreHandle_t lock;
     SemaphoreHandle_t operation_lock;
+    EventGroupHandle_t connection_events;
     ha_oauth_session_t oauth;
     ha_auth_connection_info_t info;
     bool worker_running;
     bool factory_resetting;
+    bool connection_suspend_pending;
     ha_auth_status_cb_t status_callback;
     void *status_user_ctx;
 } ha_auth_context_t;
@@ -127,6 +130,41 @@ static void ha_auth_secure_zero(void *data, size_t length)
     while (p && length--) {
         *p++ = 0;
     }
+}
+
+static esp_err_t ha_auth_request_connection_suspend(void)
+{
+    xEventGroupClearBits(s_ha_auth.connection_events,
+                         HA_AUTH_CONNECTION_SUSPENDED_BIT);
+
+    xSemaphoreTake(s_ha_auth.lock, portMAX_DELAY);
+    s_ha_auth.connection_suspend_pending = true;
+    xSemaphoreGive(s_ha_auth.lock);
+
+    esp_err_t err = ha_auth_post_event(HA_AUTH_EVENT_CONNECTION_SUSPEND_REQUESTED);
+    if (err != ESP_OK) {
+        xSemaphoreTake(s_ha_auth.lock, portMAX_DELAY);
+        s_ha_auth.connection_suspend_pending = false;
+        xSemaphoreGive(s_ha_auth.lock);
+        return err;
+    }
+
+    EventBits_t bits = xEventGroupWaitBits(s_ha_auth.connection_events,
+                                           HA_AUTH_CONNECTION_SUSPENDED_BIT,
+                                           pdTRUE,
+                                           pdFALSE,
+                                           pdMS_TO_TICKS(
+                                               HA_AUTH_CONNECTION_SUSPEND_TIMEOUT_MS));
+    if (!(bits & HA_AUTH_CONNECTION_SUSPENDED_BIT)) {
+        xSemaphoreTake(s_ha_auth.lock, portMAX_DELAY);
+        s_ha_auth.connection_suspend_pending = false;
+        xSemaphoreGive(s_ha_auth.lock);
+        ESP_LOGE(TAG, "Timed out waiting for the HA data connection to stop");
+        return ESP_ERR_TIMEOUT;
+    }
+
+    ESP_LOGI(TAG, "HA data connection stop confirmed");
+    return ESP_OK;
 }
 
 static esp_err_t ha_auth_build_long_lived_client_name(char *name,
@@ -921,7 +959,7 @@ static void ha_auth_update_url_worker_task(void *param)
     bool changed = false;
     bool operation_locked = false;
 
-    esp_err_t err = ha_auth_post_event(HA_AUTH_EVENT_CONNECTION_SUSPEND_REQUESTED);
+    esp_err_t err = ha_auth_request_connection_suspend();
     if (err != ESP_OK) {
         goto done;
     }
@@ -929,7 +967,7 @@ static void ha_auth_update_url_worker_task(void *param)
     ESP_LOGI(TAG, "Verifying updated HA URL before saving: %s", args->hass_url);
     err = ha_auth_verify_token_detailed(args->hass_url,
                                         args->token,
-                                        HA_AUTH_UPDATE_URL_SLOT_TIMEOUT_MS,
+                                        0,
                                         HA_AUTH_UPDATE_URL_VERIFY_TIMEOUT_MS,
                                         &reason);
     if (err != ESP_OK) {
@@ -1131,6 +1169,14 @@ esp_err_t ha_auth_init(void)
         s_ha_auth.lock = NULL;
         return ESP_ERR_NO_MEM;
     }
+    s_ha_auth.connection_events = xEventGroupCreate();
+    if (!s_ha_auth.connection_events) {
+        vSemaphoreDelete(s_ha_auth.operation_lock);
+        s_ha_auth.operation_lock = NULL;
+        vSemaphoreDelete(s_ha_auth.lock);
+        s_ha_auth.lock = NULL;
+        return ESP_ERR_NO_MEM;
+    }
 
     uint8_t enabled = 0;
     nvs_storage_read_item_t items[] = {
@@ -1158,6 +1204,28 @@ esp_err_t ha_auth_init(void)
     ha_auth_post_event(HA_AUTH_EVENT_CONNECTION_INFO_CHANGED);
     ha_auth_publish_status(s_ha_auth.info.status);
     return ESP_OK;
+}
+
+esp_err_t ha_auth_confirm_connection_suspended(void)
+{
+    if (!s_ha_auth.lock || !s_ha_auth.connection_events) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xSemaphoreTake(s_ha_auth.lock, portMAX_DELAY);
+    bool pending = s_ha_auth.connection_suspend_pending;
+    if (pending) {
+        s_ha_auth.connection_suspend_pending = false;
+    }
+    xSemaphoreGive(s_ha_auth.lock);
+
+    if (!pending) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    xEventGroupSetBits(s_ha_auth.connection_events,
+                       HA_AUTH_CONNECTION_SUSPENDED_BIT);
+    return ha_auth_post_event(HA_AUTH_EVENT_CONNECTION_SUSPENDED);
 }
 
 esp_err_t ha_auth_start_oauth(const char *hass_url,

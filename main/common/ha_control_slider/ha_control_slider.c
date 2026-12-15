@@ -15,9 +15,8 @@
 #define BRIGHTNESS_DEFAULT_RADIUS        12
 #define BRIGHTNESS_FILL_END_RADIUS       8
 #define BRIGHTNESS_HANDLE_INSET          14
-#define BRIGHTNESS_HANDLE_X_OFFSET       11
 #define BRIGHTNESS_HANDLE_WIDTH          4
-#define BRIGHTNESS_END_CAP               12
+#define BRIGHTNESS_DEFAULT_MIN_FILL_WIDTH 25
 #define BRIGHTNESS_DRAG_THRESHOLD        3
 #define BRIGHTNESS_HOLD_DELAY_MS         220
 #define BRIGHTNESS_TRANSITION_MS         180
@@ -50,6 +49,7 @@ typedef struct {
     lv_color_t off_track_color;
     lv_opa_t off_track_opa;
     int32_t radius;
+    int32_t min_fill_width;
     lv_point_t press_origin;
     uint32_t press_tick;
     bool power_on;
@@ -126,17 +126,37 @@ static lv_color_t contrast_color(lv_color_t input)
         (uint32_t)LV_CLAMP(0, (int32_t)lroundf(channels[2]), 255)));
 }
 
-static int32_t fill_right(const lv_area_t *area, int32_t value)
+static int32_t effective_min_fill_width(
+    const ha_control_slider_context_t *context,
+    int32_t width)
+{
+    if (!context || width <= 0) {
+        return 0;
+    }
+    return LV_CLAMP(1, context->min_fill_width, width);
+}
+
+static int32_t handle_x_offset(int32_t min_fill_width)
+{
+    const int32_t handle_center = (min_fill_width - 1) / 2;
+    return LV_MAX(0, handle_center - (BRIGHTNESS_HANDLE_WIDTH - 1) / 2);
+}
+
+static int32_t fill_right(const lv_area_t *area,
+                          int32_t value,
+                          int32_t min_fill_width)
 {
     if (value <= 0) {
         return area->x1 - 1;
     }
+    const int32_t width = lv_area_get_width(area);
+    if (width <= 0) {
+        return area->x1 - 1;
+    }
+    min_fill_width = LV_CLAMP(1, min_fill_width, width);
     const int32_t normalized = LV_CLAMP(0, value - 1, 99);
-    const int32_t travel = lv_area_get_width(area) -
-                           BRIGHTNESS_END_CAP * 2 - 1;
-    /* Rotate the vertical control's end cap: 1% ends 24px from the left,
-     * while the white handle's 11px offset places it near the 12px inset. */
-    return area->x1 + BRIGHTNESS_END_CAP * 2 + normalized * travel / 99;
+    const int32_t travel = width - min_fill_width;
+    return area->x1 + min_fill_width - 1 + normalized * travel / 99;
 }
 
 /* Drive the track/fill/handle object tree for the ordinary brightness mode.
@@ -196,6 +216,8 @@ static void update_visual(ha_control_slider_context_t *context)
 
     const int32_t width = lv_obj_get_width(context->slider);
     const int32_t height = lv_obj_get_height(context->slider);
+    const int32_t min_fill_width =
+        effective_min_fill_width(context, width);
     lv_area_t local_area = {
         .x1 = 0,
         .y1 = 0,
@@ -214,7 +236,7 @@ static void update_visual(ha_control_slider_context_t *context)
         fill_left = 0;
     }
     else {
-        x = fill_right(&local_area, context->visual_value);
+        x = fill_right(&local_area, context->visual_value, min_fill_width);
         fill_left = -context->radius;
     }
 
@@ -232,7 +254,7 @@ static void update_visual(ha_control_slider_context_t *context)
 
     lv_obj_set_style_bg_opa(context->handle, LV_OPA_COVER, 0);
     lv_obj_set_pos(context->handle,
-                   x - BRIGHTNESS_HANDLE_X_OFFSET -
+                   x - handle_x_offset(min_fill_width) -
                        BRIGHTNESS_HANDLE_WIDTH + 1,
                    BRIGHTNESS_HANDLE_INSET);
     lv_obj_set_size(context->handle,
@@ -512,8 +534,11 @@ static void update_tip(ha_control_slider_context_t *context)
         .x2 = width - 1,
         .y2 = height - 1,
     };
-    int32_t x = fill_right(&local_area, context->visual_value) -
-                BRIGHTNESS_HANDLE_X_OFFSET - 32;
+    const int32_t min_fill_width =
+        effective_min_fill_width(context, width);
+    int32_t x = fill_right(&local_area, context->visual_value,
+                           min_fill_width) -
+                handle_x_offset(min_fill_width) - 32;
     x = LV_CLAMP(0, x, LV_MAX(0, width - 64));
     lv_obj_set_pos(context->tip, x, -44);
     lv_obj_move_foreground(context->tip);
@@ -556,13 +581,15 @@ static int32_t pointer_value(ha_control_slider_context_t *context)
             (int32_t)lroundf(position * 100.0f / width);
         return clamp_percent(value);
     }
-    const int32_t travel = lv_area_get_width(&area) -
-                           BRIGHTNESS_END_CAP * 2 - 1;
+    const int32_t width = lv_area_get_width(&area);
+    const int32_t min_fill_width =
+        effective_min_fill_width(context, width);
+    const int32_t travel = width - min_fill_width;
     if (travel <= 0) {
         return context->visual_value;
     }
     const float position =
-        (float)(point.x - area.x1 - BRIGHTNESS_END_CAP);
+        (float)(point.x - area.x1 - (min_fill_width - 1) / 2);
     const int32_t value =
         1 + (int32_t)lroundf(position * 99.0f / travel);
     return clamp_active_percent(value);
@@ -740,6 +767,7 @@ lv_obj_t *ha_control_slider_create(lv_obj_t *parent)
     /* Keep the first drag neutral until the entity handler supplies a color. */
     context->display_color = contrast_color(lv_color_hex(0xE1E1E1));
     context->radius = BRIGHTNESS_DEFAULT_RADIUS;
+    context->min_fill_width = BRIGHTNESS_DEFAULT_MIN_FILL_WIDTH;
 
     lv_obj_t *slider = lv_slider_create(parent);
     if (!slider) {
@@ -832,6 +860,17 @@ void ha_control_slider_set_radius(lv_obj_t *obj, int32_t radius)
     lv_obj_set_style_radius(obj, context->radius, LV_PART_MAIN);
     lv_obj_set_style_radius(context->track, context->radius, 0);
     update_visual(context);
+}
+
+void ha_control_slider_set_min_fill_width(lv_obj_t *obj, int32_t width)
+{
+    ha_control_slider_context_t *context = get_context(obj);
+    if (!context) {
+        return;
+    }
+    context->min_fill_width = LV_CLAMP(1, width, BRIGHTNESS_SLIDER_HEIGHT);
+    update_visual(context);
+    update_tip(context);
 }
 
 void ha_control_slider_set_value(lv_obj_t *obj,

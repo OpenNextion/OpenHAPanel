@@ -37,6 +37,8 @@ esp_err_t ha_ws_send_command(ha_ws_client_t *client,
                              ha_ws_result_cb_t cb,
                              void *user_ctx,
                              int *id_out);
+/* Cancel an outstanding non-subscription command and deliver ESP_ERR_TIMEOUT. */
+esp_err_t ha_ws_cancel_command(ha_ws_client_t *client, int id);
 
 esp_err_t ha_ws_get_states(ha_ws_client_t *client,
                            ha_ws_result_cb_t cb,
@@ -79,6 +81,16 @@ esp_err_t ha_ws_subscribe_events(ha_ws_client_t *client,
                                  ha_ws_result_cb_t result_cb,
                                  void *user_ctx,
                                  int *subscription_id_out);
+
+/** Subscribe to a Home Assistant Jinja template's rendered result and updates. */
+esp_err_t ha_ws_subscribe_template(ha_ws_client_t *client,
+                                   const char *template_text,
+                                   uint32_t timeout_seconds,
+                                   bool report_errors,
+                                   ha_ws_event_cb_t event_cb,
+                                   ha_ws_result_cb_t result_cb,
+                                   void *user_ctx,
+                                   int *subscription_id_out);
 
 /**
  * Subscribe to the current state and subsequent compact updates for only the

@@ -16,6 +16,7 @@
 #include "screen/components/ha_relative_time_label.h"
 #include "screen/components/more_info_screen.h"
 #include "bsp_lcd.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "screen_theme.h"
 
 static const char *TAG = "cover_entity_handler";
@@ -259,23 +260,30 @@ static const cover_tile_icons_t *cover_find_tile_icons(
     return &COVER_TILE_DEFAULT_ICONS;
 }
 
-static const char *cover_resolve_tile_icon(
-    const ha_entity_snapshot_t *snapshot)
+static const char *cover_resolve_state_icon(
+    const ha_entity_snapshot_t *snapshot,
+    const char *state)
 {
     const cover_tile_icons_t *icons = cover_find_tile_icons(snapshot);
-    if (!snapshot) {
-        return icons->icon_default;
-    }
-    if (strcmp(snapshot->state, "closed") == 0 && icons->icon_closed) {
+    if (strcmp(state, "closed") == 0 && icons->icon_closed) {
         return icons->icon_closed;
     }
-    if (strcmp(snapshot->state, "closing") == 0 && icons->icon_closing) {
+    if (strcmp(state, "closing") == 0 && icons->icon_closing) {
         return icons->icon_closing;
     }
-    if (strcmp(snapshot->state, "opening") == 0 && icons->icon_opening) {
+    if (strcmp(state, "opening") == 0 && icons->icon_opening) {
         return icons->icon_opening;
     }
     return icons->icon_default;
+}
+
+static const char *cover_resolve_tile_icon(
+    const ha_entity_snapshot_t *snapshot)
+{
+    if (!snapshot) {
+        return COVER_TILE_DEFAULT_ICONS.icon_default;
+    }
+    return cover_resolve_state_icon(snapshot, snapshot->state);
 }
 
 static bool cover_handle_action(const entity_action_context_t *context)
@@ -1943,6 +1951,45 @@ static esp_err_t cover_render_tile(ha_entity_store_t *store,
     return ESP_OK;
 }
 
+static void cover_assumed_power_changed(bool on, void *user_data)
+{
+    const entity_more_info_context_t *context = user_data;
+    if (!context || !context->snapshot.entity_id[0]) {
+        ESP_LOGW(TAG, "assumed power button tapped but context/entity_id is empty");
+        return;
+    }
+    cover_call_service(context, on ? "open_cover" : "close_cover", -1);
+}
+
+static void cover_build_assumed_power_buttons(
+    lv_obj_t *parent,
+    const entity_more_info_context_t *context,
+    bool state_unknown)
+{
+    const bool unavailable = cover_snapshot_is_unavailable(
+        &context->snapshot);
+    const bool is_on = !unavailable && cover_snapshot_is_on(&context->snapshot);
+
+    const ha_control_button_group_config_t config = {
+        .on_symbol = cover_resolve_state_icon(&context->snapshot, "open"),
+        .off_symbol = cover_resolve_state_icon(&context->snapshot, "closed"),
+        .on_active_color = COVER_TOGGLE_OPEN,
+    };
+    lv_obj_t *control = ha_control_button_group_create(parent, &config);
+    if (!control) {
+        return;
+    }
+    if (bsp_lcd_is_landscape()) {
+        ha_control_button_group_set_height(control,
+                                            COVER_CONTROL_HEIGHT_LANDSCAPE);
+    }
+    ha_control_button_group_set_state(control, !state_unknown, is_on);
+    ha_control_button_group_set_disabled(control, unavailable);
+    ha_control_button_group_set_change_cb(control,
+                                           cover_assumed_power_changed,
+                                           (void *)context);
+}
+
 static esp_err_t cover_render_more_info(
     const entity_more_info_context_t *context)
 {
@@ -1966,9 +2013,13 @@ static esp_err_t cover_render_more_info(
                                                COVER_FEATURE_STOP);
     const bool supports_open_close_only =
         cover_supports_open_close_only(features);
+    const bool state_unknown =
+        strcmp(context->snapshot.state, "unknown") == 0;
+    const bool assumed_state = cover_get_assumed_state(context);
     const bool use_open_close_toggle =
-        supports_open_close_only && !cover_get_assumed_state(context) &&
-        strcmp(context->snapshot.state, "unknown") != 0;
+        supports_open_close_only && !assumed_state && !state_unknown;
+    const bool use_assumed_power =
+        supports_open_close_only && (assumed_state || state_unknown);
     const bool landscape = bsp_lcd_is_landscape();
 
     if (strcmp(s_cover_detail_entity_id,
@@ -2014,6 +2065,9 @@ static esp_err_t cover_render_more_info(
     }
     else if (use_open_close_toggle) {
         cover_build_open_close_toggle(content, context);
+    }
+    else if (use_assumed_power) {
+        cover_build_assumed_power_buttons(content, context, state_unknown);
     }
     else if (supports_buttons) {
         cover_build_button_control(content, context, features);

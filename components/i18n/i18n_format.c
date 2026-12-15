@@ -4,6 +4,60 @@
 #include <stdio.h>
 #include <string.h>
 
+typedef struct {
+    const char *locale;
+    char time_separator;
+    bool pad_24_hour;
+} i18n_time_pattern_t;
+
+/* HA formatTime uses Intl.DateTimeFormat with hour:numeric, minute:2-digit,
+ * hourCycle:h23. These are its 24-hour patterns for supported locales. */
+static const i18n_time_pattern_t s_time_patterns[] = {
+    {"en-GB", ':', true},
+    {"en", ':', true},
+    {"de", ':', false},
+    {"fr", ':', false},
+    {"ru", ':', false},
+    {"vi", ':', false},
+    {"da", '.', false},
+    {"tr", ':', false},
+    {"es", ':', false},
+    {"it", ':', false},
+    {"pt-BR", ':', false},
+    {"ko", ':', true},
+    {"zh-TW", ':', true},
+    {"zh-HK", ':', true},
+    {"zh", ':', false},
+};
+
+static const i18n_time_pattern_t *time_pattern(const char *locale_code)
+{
+    if (!locale_code || !locale_code[0]) locale_code = i18n_get_locale();
+    for (size_t i = 0; i < sizeof(s_time_patterns) /
+             sizeof(s_time_patterns[0]); i++) {
+        size_t length = strlen(s_time_patterns[i].locale);
+        if (strncmp(locale_code, s_time_patterns[i].locale, length) == 0 &&
+            (locale_code[length] == '\0' || locale_code[length] == '-'))
+            return &s_time_patterns[i];
+    }
+    return &s_time_patterns[1];
+}
+
+bool i18n_format_time(char *output, size_t size, unsigned hour,
+                      unsigned minute, const char *locale_code)
+{
+    if (!output || !size || hour > 23 || minute > 59) return false;
+    const i18n_time_pattern_t *pattern = time_pattern(locale_code);
+    int written;
+    if (pattern->pad_24_hour)
+        written = snprintf(output, size, "%02u%c%02u",
+                           hour, pattern->time_separator, minute);
+    else
+        written = snprintf(output, size, "%u%c%02u",
+                           hour, pattern->time_separator, minute);
+    return written >= 0 && (size_t)written < size;
+}
+
 /* Copy whole UTF-8 code points, including on the truncation boundary. */
 static bool append(char *out, size_t size, size_t *used, const char *src, size_t len)
 {

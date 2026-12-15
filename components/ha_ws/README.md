@@ -173,6 +173,10 @@ ha_ws_unsubscribe_events(s_client,
                          NULL);
 ```
 
+`ha_ws_subscribe_template()` 会将 Home Assistant 的 `render_template` 注册为订阅。
+result callback 用于接收命令确认或错误，渲染值通过 event callback 发送。收到所需的
+值后可调用 `ha_ws_unsubscribe_events()` 取消订阅。断线重连后会像事件订阅一样恢复模板订阅。
+
 启用自动重连时，组件会在重新认证后恢复已登记的订阅。重新订阅会产生新的消息 ID，
 因此应用若需要稍后取消订阅，应保存 `event_cb` 参数中的最新 `subscription_id`。
 
@@ -211,6 +215,7 @@ cJSON_Delete(message);
 | `ha_ws_ping` | 发送应用层 ping |
 | `ha_ws_call_service` | 调用 Home Assistant 服务 |
 | `ha_ws_subscribe_events` | 订阅事件 |
+| `ha_ws_subscribe_template` | 订阅 Jinja 模板的渲染结果 |
 | `ha_ws_subscribe_entities` | 按实体 ID 订阅初始状态和压缩增量更新 |
 | `ha_ws_unsubscribe_events` | 取消事件订阅 |
 

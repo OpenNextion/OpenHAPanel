@@ -11,7 +11,7 @@
 #include "assets/ha_ui_assets.h"
 #include "assets/mdi_symbol_def.h"
 #include "bsp_lcd.h"
-#include "components/light_assumed_power_buttons.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "components/light_brightness_slider.h"
 #include "components/light_color_temp_slider.h"
 #include "components/light_detail_theme.h"
@@ -826,9 +826,9 @@ static void light_effect_changed(size_t index,
         light_power_toggle_set_value(page->power_toggle, true, LV_ANIM_ON);
     }
     if (page->assumed_power_buttons) {
-        light_assumed_power_buttons_set_state(page->assumed_power_buttons,
-                                              true,
-                                              true);
+        ha_control_button_group_set_state(page->assumed_power_buttons,
+                                           true,
+                                           true);
     }
     if (page->effect_selector) {
         light_effect_selector_set_power(page->effect_selector, true);
@@ -867,21 +867,27 @@ static void light_page_build_active_control(light_more_info_page_t *page)
     lv_obj_t *control = NULL;
     if (page->mode_mask == 0) {
         if (page->assumed_state || page->state_unknown) {
-            control = light_assumed_power_buttons_create(page->control_host);
+            const ha_control_button_group_config_t config = {
+                .on_symbol = MDI_SYMBOL_LIGHTBULB_ON,
+                .off_symbol = MDI_SYMBOL_LIGHTBULB_OFF,
+                .on_active_color = LIGHT_TILE_ICON_ON,
+            };
+            control = ha_control_button_group_create(page->control_host,
+                                                      &config);
             if (control) {
                 page->assumed_power_buttons = control;
                 if (page->landscape) {
-                    light_assumed_power_buttons_set_height(
+                    ha_control_button_group_set_height(
                         control,
                         LIGHT_LANDSCAPE_CONTROL_HEIGHT);
                 }
-                light_assumed_power_buttons_set_state(
+                ha_control_button_group_set_state(
                     control,
                     !page->state_unknown,
                     page->on);
-                light_assumed_power_buttons_set_disabled(control,
-                                                         !page->available);
-                light_assumed_power_buttons_set_change_cb(
+                ha_control_button_group_set_disabled(control,
+                                                      !page->available);
+                ha_control_button_group_set_change_cb(
                     control,
                     light_power_toggle_changed,
                     page);

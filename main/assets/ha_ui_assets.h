@@ -3,6 +3,7 @@
 #include "lvgl.h"
 
 /* Shared generated assets. Widgets select and consume these assets. */
+extern const lv_font_t ha_font_mdi_12;
 extern const lv_font_t ha_font_mdi_14;
 extern const lv_font_t ha_font_mdi_20;
 extern const lv_font_t ha_font_mdi_24;
@@ -21,6 +22,7 @@ extern const lv_font_t ha_font_misan_regular_14;
 extern const lv_font_t ha_font_misan_regular_16;
 extern const lv_font_t ha_font_misan_regular_16_tnum;
 extern const lv_font_t ha_font_misan_regular_20;
+extern const lv_font_t ha_font_misan_regular_24;
 
 extern const lv_image_dsc_t hass_grey_48x48;
 extern const lv_image_dsc_t hass_yellow_48x48;

@@ -2,11 +2,13 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <time.h>
 
 #include "cJSON.h"
 #include "esp_err.h"
 #include "ha_entity_store_type.h"
+#include "ha_energy_store.h"
 #include "ha_ws_types.h"
 #include "common/ha_history_stream/ha_history_stream.h"
 
@@ -24,6 +26,12 @@ void app_set_manual_ota_web_lock(bool locked);
 
 /** Borrow the application-owned Entity Store. May return NULL when HA is not configured. */
 ha_entity_store_t *app_get_ha_entity_store(void);
+/** Borrow the application-owned Energy Store. May return NULL when HA is unavailable. */
+ha_energy_store_t *app_get_ha_energy_store(void);
+/** Borrow the Energy Store for a collection key; an omitted key uses the default. */
+ha_energy_store_t *app_get_ha_energy_store_for_key(const char *collection_key);
+/** Refresh every configured Energy Store after clock or timezone changes. */
+void app_ha_energy_refresh_all(void);
 
 /** Call a Home Assistant service for one entity through the app-owned client. */
 esp_err_t app_ha_call_entity_service(const char *domain,
@@ -80,11 +88,36 @@ esp_err_t app_ha_get_entity_statistics_metadata(
     const char *entity_id, app_ha_history_result_cb_t callback,
     void *user_ctx, int *request_id_out);
 
+/** Fetch statistics metadata for a statistics-graph card. */
+esp_err_t app_ha_get_statistics_metadata(
+    const char *const *entity_ids, size_t entity_count,
+    app_ha_history_result_cb_t callback, void *user_ctx,
+    int *request_id_out);
+
 /** Fetch 5-minute recorder statistics starting at start_time. */
 esp_err_t app_ha_get_entity_statistics(
     const char *entity_id, time_t start_time,
     app_ha_history_result_cb_t callback, void *user_ctx,
     int *request_id_out);
+
+/** Fetch recorder statistics for a standalone statistics-graph card. */
+esp_err_t app_ha_get_statistics(const char *const *entity_ids,
+                                size_t entity_count, time_t start_time,
+                                time_t end_time,
+                                const char *period,
+                                const char *const *types, size_t type_count,
+                                const char *unit_class, const char *unit,
+                                app_ha_history_result_cb_t callback,
+                                void *user_ctx, int *request_id_out);
+
+/** Fetch Energy preferences and cost mappings for an Energy Usage Graph. */
+esp_err_t app_ha_get_energy_preferences(app_ha_history_result_cb_t callback,
+                                        void *user_ctx, int *request_id_out);
+esp_err_t app_ha_get_energy_info(app_ha_history_result_cb_t callback,
+                                 void *user_ctx, int *request_id_out);
+esp_err_t app_ha_get_energy_config(app_ha_history_result_cb_t callback,
+                                   void *user_ctx, int *request_id_out);
+esp_err_t app_ha_cancel_statistics(int request_id);
 
 #ifdef __cplusplus
 }

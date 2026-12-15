@@ -121,7 +121,7 @@
     </div>
 
     <ul>
-    <li>Once Home Assistant is connected, open Screen Settings. You can add, rename, reorder, or delete screen pages, and add or remove entities synced from Home Assistant. Save your changes when finished.</li>
+    <li>Once Home Assistant is connected, open Screen Settings. You can add, edit, or delete screen pages, and add or remove Home Assistant entities and cards. Save your changes when finished.</li>
     </ul>
 
     <div class="media-pair" style="grid-template-columns: 3.933253fr 1fr">
@@ -195,9 +195,9 @@
     <ol>
     <li>Screen pages cannot be edited until Home Assistant is connected. After connecting, select Edit to configure them.</li>
     <li>You can add or delete screen pages, rename them, and reorder pages and entity cards.</li>
-    <li>To add entity cards, select <code>Add Entity</code>, load the Home Assistant entity list, and choose the entities to add.</li>
-    <li>To add entity badges, select <code>Add Badge</code>, load the Home Assistant entity list, and choose the entities to add.</li>
-    <li>Tile cards can be displayed at full or half width and can include features.</li>
+    <li>To add an entity or Home Assistant card, select <code>Add Entity</code>, load the Home Assistant entity list, and choose what to add.</li>
+    <li>To add a badge card, select <code>Add Badge</code>, load the Home Assistant entity list, and choose the badge to add.</li>
+    <li>Supported cards include Tile cards, Statistics Graph cards, and Energy cards. Tile cards can be displayed at full or half width and can include features.</li>
     </ol>
 
     <h3>2.6 Network Settings</h3>
@@ -288,11 +288,18 @@
     <li>If a firmware update fails, try again.</li>
     </ol>
 
+    <h3>2.9 Use the Physical Buttons</h3>
+
+    <ol>
+    <li><strong>BOOT button:</strong> Press once to turn the screen on or off. Press and hold for 10 seconds to restore the device to factory settings.</li>
+    <li><strong>RESET button:</strong> Press once to restart the device.</li>
+    </ol>
+
     <h2>3. FAQ</h2>
 
     <h3>3.1 Home Assistant Statuses</h3>
 
-    <p>The highlighted area below shows the Home Assistant status. There are three possible states:</p>
+    <p>The highlighted area below shows the Home Assistant status. The documented states are:</p>
 
     <p class="image-block"><img src="assets/ha-status.png" alt="Home Assistant status"></p>
 
@@ -338,11 +345,6 @@
     <li>Try controlling the entity directly in Home Assistant to determine whether the issue is with Home Assistant or the device.</li>
     </ul>
 
-    <h3>3.6 How Do I Restore Factory Settings?</h3>
-
-    <ul>
-    <li>Press and hold the Boot button for 10 seconds to restore the factory settings.</li>
-    </ul>
   </main>
 </body>
 </html>

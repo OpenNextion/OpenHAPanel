@@ -66,6 +66,8 @@
 
     const isOn = $derived(entity.stateObject?.state === 'on');
     const isOff = $derived(entity.stateObject?.state === 'off');
+    // Assumed or unknown state needs explicit on/off actions instead of an inferred toggle.
+    const separateToggleActions = $derived(entity.stateObject?.attributes?.assumed_state === true || entity.stateObject?.state === 'unknown');
     const isLight = $derived(entityId.startsWith('light.'));
     const unavailable = $derived(entity.isUnavailable);
     const featureState = $derived(unavailable && entity.stateObject ? { ...entity.stateObject, state: 'unavailable' } : entity.stateObject);
@@ -91,19 +93,36 @@
         <div class="tile-feature-item" class:full-row={spansFullRow}>
             {#if feature.type === 'toggle'}
                 {@const checked = isOn}
-                <ToggleFeature
-                    {checked}
-                    label={entity.displayName}
-                    icon={getToggleIcon(checked)}
-                    activeColor={isLight ? entityIconColor : toneColor}
-                    activeIconColor="#fff"
-                    inactiveColor={isLight && unavailable ? entityIconColor : 'var(--screen-tone-ha-inactive-color)'}
-                    inactiveIconColor="#fff"
-                    trackColor={isLight && unavailable ? `var(--entity-icon-background, var(--screen-icon-unavailable-background))` : checked ? (isLight ? `var(--entity-icon-background, ${toneBackground})` : toneBackground) : 'var(--screen-tone-ha-inactive-background)'}
-                    disabled={unavailable}
-                    readOnly={!onToggle}
-                    onToggle={(checked) => onToggle?.(checked)}
-                />
+                {#if separateToggleActions}
+                    <ActionGroupFeature
+                        label={entity.displayName}
+                        actions={[
+                            { id: 'off', label: $_('hassEntityState.off'), icon: getToggleIcon(false), active: isOff },
+                            { id: 'on', label: $_('hassEntityState.on'), icon: getToggleIcon(true), active: isOn },
+                        ]}
+                        activeColor="var(--screen-text-secondary)"
+                        backgroundColor="var(--screen-tone-ha-inactive-background)"
+                        selectedBackgroundColor={isOn ? (isLight ? entityIconColor : toneColor) : 'var(--screen-tone-ha-inactive-color)'}
+                        selectedIconColor="#fff"
+                        disabled={unavailable}
+                        readOnly={!onToggle}
+                        onAction={(action) => onToggle?.(action === 'on')}
+                    />
+                {:else}
+                    <ToggleFeature
+                        {checked}
+                        label={entity.displayName}
+                        icon={getToggleIcon(checked)}
+                        activeColor={isLight ? entityIconColor : toneColor}
+                        activeIconColor="#fff"
+                        inactiveColor={isLight && unavailable ? entityIconColor : 'var(--screen-tone-ha-inactive-color)'}
+                        inactiveIconColor="#fff"
+                        trackColor={isLight && unavailable ? `var(--entity-icon-background, var(--screen-icon-unavailable-background))` : checked ? (isLight ? `var(--entity-icon-background, ${toneBackground})` : toneBackground) : 'var(--screen-tone-ha-inactive-background)'}
+                        disabled={unavailable}
+                        readOnly={!onToggle}
+                        onToggle={(checked) => onToggle?.(checked)}
+                    />
+                {/if}
             {:else if feature.type === 'button'}
                 <ActionButtonFeature
                     label={$_('page.screen.actionPress')}

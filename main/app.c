@@ -41,12 +41,14 @@
 #include "sys_time_api.h"
 #include "mdns_init.h"
 #include "screen.h"
+#include "screen_schema.h"
 #include "screen_api.h"
 #include "screen_state.h"
 #include "screen_ui.h"
 #include "screen_rotation.h"
 #include "screen_theme.h"
 #include "screen_night_mode.h"
+#include "ui_preferences.h"
 #include "webserver_message_parse.h"
 #include "webserver_screen.h"
 #include "webserver_screen_rotation.h"
@@ -59,6 +61,7 @@
 #include "key.h"
 #include "ha_auth.h"
 #include "ha_auth_api.h"
+#include "ha_energy_store.h"
 #include "ha_entity_store.h"
 #include "ha_ws.h"
 #include "ha_screen_light.h"
@@ -74,12 +77,23 @@ typedef struct app_ha_registry_removal_job app_ha_registry_removal_job_t;
 
 static ha_ws_client_t *s_ha_ws_client;
 static ha_entity_store_t *s_ha_entity_store;
+static ha_energy_store_t *s_ha_energy_store;
+typedef struct app_energy_collection_store {
+    char key[SCREEN_ENERGY_COLLECTION_KEY_MAX_LEN + 1];
+    ha_energy_store_t *store;
+    struct app_energy_collection_store *next;
+} app_energy_collection_store_t;
+static app_energy_collection_store_t *s_extra_energy_stores;
+static app_energy_collection_store_t *s_extra_energy_stores_cleanup_pending;
 static ha_entity_listener_handle_t *s_ha_entity_listener;
 static ha_ws_client_t *s_ha_ws_cleanup_pending;
 static ha_entity_store_t *s_ha_entity_store_cleanup_pending;
+static ha_energy_store_t *s_ha_energy_store_cleanup_pending;
 static QueueHandle_t s_ha_data_reconcile_queue;
 static QueueHandle_t s_ha_registry_removal_queue;
 static SemaphoreHandle_t s_ha_registry_pending_lock;
+/* Serializes collection creation with HA data layer teardown. */
+static SemaphoreHandle_t s_ha_energy_config_lock;
 static app_ha_registry_removal_job_t *s_ha_registry_pending_head;
 static app_ha_registry_removal_job_t *s_ha_registry_pending_tail;
 static ha_ws_client_t *s_ha_registry_subscription_client;
@@ -99,6 +113,9 @@ static bool s_notification_firmware_staged;
 static portMUX_TYPE s_manual_ota_web_guard = portMUX_INITIALIZER_UNLOCKED;
 static bool s_manual_ota_web_lock;
 static int64_t s_ha_data_start_not_before_us;
+/* Blocks unrelated reconciles from restarting the persistent HA connection
+ * while an authorization worker needs exclusive ownership of HA WebSocket. */
+static bool s_ha_auth_connection_suspended;
 
 typedef enum {
     APP_HA_OTA_CONNECTION_NORMAL = 0,
@@ -146,7 +163,7 @@ static esp_err_t app_screen_state_manager_init(void);
 static esp_err_t app_screen_rotation_prepare(void *user_data);
 static void app_screen_rotation_complete(esp_err_t result, void *user_data);
 static void app_lcd_prepare_black_frame(void);
-static void app_lcd_enable_after_first_frame(uint8_t brightness);
+static void app_lcd_enable_after_first_frame(uint8_t manual_brightness);
 static void app_notification_manager_init(void);
 static bool app_set_notification_active(screen_notification_type_t type, bool active);
 static bool app_set_wifi_connected_toast_pending(bool pending);
@@ -170,6 +187,13 @@ static void app_ha_auth_event_handler(void *arg,
                                       void *event_data);
 static void app_ha_data_task(void *arg);
 static void app_ha_connection_cb(ha_ws_client_t *client, ha_ws_event_t event, void *user_ctx);
+static void app_ha_energy_sync_config(ha_ws_client_t *client);
+static void app_ha_energy_changed_cb(ha_energy_store_t *store,
+                                     const ha_energy_store_snapshot_t *snapshot,
+                                     void *user_ctx);
+void app_ha_energy_refresh_all(void);
+static void app_ha_energy_restore_period(ha_energy_store_t *store,
+                                         const char *collection_key);
 static void app_ha_entity_changed_cb(ha_entity_store_t *store,
                                      const ha_entity_changed_event_t *event,
                                      void *user_ctx);
@@ -210,6 +234,7 @@ static void app_ha_history_ws_result_cb(ha_ws_client_t *client,
                                         const cJSON *error,
                                         void *user_ctx);
 static void app_ha_history_delivery_task(void *arg);
+static void app_ha_history_delivery_task_psram(void *arg);
 
 typedef struct {
     app_ha_history_result_cb_t callback;
@@ -269,6 +294,7 @@ static void device_event_handler(void *arg, esp_event_base_t event_base, int32_t
             taskENTER_CRITICAL(&s_ha_data_state_guard);
             ha_ws_client_t *registry_client =
                 s_ha_registry_subscription_client;
+            ha_ws_client_t *energy_client = s_ha_ws_client;
             taskEXIT_CRITICAL(&s_ha_data_state_guard);
             if (registry_client) {
                 esp_err_t query_err =
@@ -279,6 +305,7 @@ static void device_event_handler(void *arg, esp_event_base_t event_base, int32_t
                              esp_err_to_name(query_err));
                 }
             }
+            if (energy_client) app_ha_energy_sync_config(energy_client);
             break;
         case SCREEN_EVENT_ORIENTATION_CHANGED: {
             const screen_orientation_changed_event_t *event = event_data;
@@ -473,6 +500,34 @@ ha_entity_store_t *app_get_ha_entity_store(void)
 {
     taskENTER_CRITICAL(&s_ha_data_state_guard);
     ha_entity_store_t *store = s_ha_entity_store;
+    taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    return store;
+}
+
+ha_energy_store_t *app_get_ha_energy_store(void)
+{
+    taskENTER_CRITICAL(&s_ha_data_state_guard);
+    ha_energy_store_t *store = s_ha_energy_store;
+    taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    return store;
+}
+
+ha_energy_store_t *app_get_ha_energy_store_for_key(const char *collection_key)
+{
+    const char *key = collection_key ? collection_key : "";
+    taskENTER_CRITICAL(&s_ha_data_state_guard);
+    ha_energy_store_t *store = NULL;
+    if (key[0] == '\0') {
+        store = s_ha_energy_store;
+    } else {
+        for (app_energy_collection_store_t *entry = s_extra_energy_stores;
+             entry; entry = entry->next) {
+            if (strcmp(entry->key, key) == 0) {
+                store = entry->store;
+                break;
+            }
+        }
+    }
     taskEXIT_CRITICAL(&s_ha_data_state_guard);
     return store;
 }
@@ -749,17 +804,69 @@ esp_err_t app_ha_get_entity_statistics_metadata(
     void *user_ctx, int *request_id_out)
 {
     if (!entity_id || !entity_id[0] || !callback) return ESP_ERR_INVALID_ARG;
+    const char *ids[] = {entity_id};
+    return app_ha_get_statistics_metadata(ids, 1, callback, user_ctx,
+                                          request_id_out);
+}
+
+esp_err_t app_ha_get_statistics_metadata(
+    const char *const *entity_ids, size_t entity_count,
+    app_ha_history_result_cb_t callback, void *user_ctx,
+    int *request_id_out)
+{
+    if (!entity_ids || !entity_count || !callback) return ESP_ERR_INVALID_ARG;
     cJSON *message = cJSON_CreateObject();
     if (!message) return ESP_ERR_NO_MEM;
     cJSON *ids = cJSON_AddArrayToObject(message, "statistic_ids");
     if (!cJSON_AddStringToObject(message, "type",
-                                 "recorder/get_statistics_metadata") ||
-        !app_ha_add_string_array_item(ids, entity_id)) {
+                                 "recorder/get_statistics_metadata")) {
+        cJSON_Delete(message);
+        return ESP_ERR_NO_MEM;
+    }
+    for (size_t i = 0; i < entity_count; i++) {
+        if (!entity_ids[i] ||
+            !app_ha_add_string_array_item(ids, entity_ids[i])) {
+            cJSON_Delete(message);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    return app_ha_send_recorder_request(message, callback, user_ctx,
+                                         request_id_out);
+}
+
+static esp_err_t app_ha_get_energy_command(const char *type,
+    app_ha_history_result_cb_t callback, void *user_ctx, int *request_id_out)
+{
+    if (!callback) return ESP_ERR_INVALID_ARG;
+    cJSON *message = cJSON_CreateObject();
+    if (!message) return ESP_ERR_NO_MEM;
+    if (!cJSON_AddStringToObject(message, "type", type)) {
         cJSON_Delete(message);
         return ESP_ERR_NO_MEM;
     }
     return app_ha_send_recorder_request(message, callback, user_ctx,
                                          request_id_out);
+}
+
+esp_err_t app_ha_get_energy_preferences(app_ha_history_result_cb_t callback,
+                                        void *user_ctx, int *request_id_out)
+{
+    return app_ha_get_energy_command("energy/get_prefs", callback,
+                                     user_ctx, request_id_out);
+}
+
+esp_err_t app_ha_get_energy_info(app_ha_history_result_cb_t callback,
+                                 void *user_ctx, int *request_id_out)
+{
+    return app_ha_get_energy_command("energy/info", callback,
+                                     user_ctx, request_id_out);
+}
+
+esp_err_t app_ha_get_energy_config(app_ha_history_result_cb_t callback,
+                                   void *user_ctx, int *request_id_out)
+{
+    return app_ha_get_energy_command("get_config", callback,
+                                     user_ctx, request_id_out);
 }
 
 esp_err_t app_ha_get_entity_statistics(
@@ -793,6 +900,57 @@ esp_err_t app_ha_get_entity_statistics(
                                          request_id_out);
 }
 
+esp_err_t app_ha_get_statistics(const char *const *entity_ids,
+                                size_t entity_count, time_t start_time,
+                                time_t end_time,
+                                const char *period,
+                                const char *const *types, size_t type_count,
+                                const char *unit_class, const char *unit,
+                                app_ha_history_result_cb_t callback,
+                                void *user_ctx, int *request_id_out)
+{
+    if (!entity_ids || !entity_count || !period || !types || !type_count ||
+        start_time < 0 || end_time <= start_time || !callback)
+        return ESP_ERR_INVALID_ARG;
+    char start_iso[40] = {0};
+    char end_iso[40] = {0};
+    if (sys_time_format_iso8601_time_by_utc_ms(
+            (uint64_t)start_time * 1000, start_iso,
+            sizeof(start_iso)) != 0 ||
+        sys_time_format_iso8601_time_by_utc_ms(
+            (uint64_t)end_time * 1000, end_iso,
+            sizeof(end_iso)) != 0) return ESP_FAIL;
+    cJSON *message = cJSON_CreateObject();
+    if (!message) return ESP_ERR_NO_MEM;
+    cJSON *ids = cJSON_AddArrayToObject(message, "statistic_ids");
+    cJSON *fields = cJSON_AddArrayToObject(message, "types");
+    bool ok = cJSON_AddStringToObject(message, "type",
+        "recorder/statistics_during_period") &&
+        cJSON_AddStringToObject(message, "start_time", start_iso) &&
+        cJSON_AddStringToObject(message, "end_time", end_iso) &&
+        cJSON_AddStringToObject(message, "period", period);
+    for (size_t i = 0; ok && i < entity_count; i++)
+        ok = entity_ids[i] && app_ha_add_string_array_item(ids, entity_ids[i]);
+    for (size_t i = 0; ok && i < type_count; i++)
+        ok = types[i] && app_ha_add_string_array_item(fields, types[i]);
+    if (ok && unit_class && unit_class[0] && unit && unit[0]) {
+        cJSON *units = cJSON_AddObjectToObject(message, "units");
+        ok = units && cJSON_AddStringToObject(units, unit_class, unit);
+    }
+    if (!ok) { cJSON_Delete(message); return ESP_ERR_NO_MEM; }
+    return app_ha_send_recorder_request(message, callback, user_ctx,
+                                        request_id_out);
+}
+
+esp_err_t app_ha_cancel_statistics(int request_id)
+{
+    taskENTER_CRITICAL(&s_ha_data_state_guard);
+    ha_ws_client_t *client = s_ha_ws_client;
+    taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    return client ? ha_ws_cancel_command(client, request_id)
+                  : ESP_ERR_INVALID_STATE;
+}
+
 static void app_ha_history_ws_result_cb(ha_ws_client_t *client,
                                         int id,
                                         esp_err_t err,
@@ -806,8 +964,11 @@ static void app_ha_history_ws_result_cb(ha_ws_client_t *client,
         return;
     }
 
-    app_ha_history_delivery_t *delivery = calloc(1, sizeof(*delivery));
+    app_ha_history_delivery_t *delivery = heap_caps_calloc(1,
+        sizeof(*delivery), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!delivery) delivery = calloc(1, sizeof(*delivery));
     if (!delivery) {
+        ESP_LOGE(TAG, "Cannot allocate HA history delivery");
         free(request);
         return;
     }
@@ -819,18 +980,23 @@ static void app_ha_history_ws_result_cb(ha_ws_client_t *client,
     if ((result && !delivery->history) || (error && !delivery->error)) {
         cJSON_Delete(delivery->history);
         cJSON_Delete(delivery->error);
-        free(request);
-        free(delivery);
-        return;
+        delivery->history = NULL;
+        delivery->error = NULL;
+        delivery->result = ESP_ERR_NO_MEM;
     }
 
-    BaseType_t created = xTaskCreate(app_ha_history_delivery_task,
-                                     "ha_history_result",
-                                     6144,
-                                     delivery,
-                                     APP_HA_DATA_TASK_PRIORITY,
-                                     NULL);
+    /* Result callbacks can rebuild statistics charts through LVGL. Keep
+     * headroom for that call chain even when the stack lives in PSRAM. */
+    BaseType_t created = xTaskCreateWithCaps(
+        app_ha_history_delivery_task_psram, "ha_history_result", 12288,
+        delivery, APP_HA_DATA_TASK_PRIORITY, NULL,
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (created != pdPASS)
+        created = xTaskCreate(app_ha_history_delivery_task,
+            "ha_history_result", 12288, delivery,
+            APP_HA_DATA_TASK_PRIORITY, NULL);
     if (created != pdPASS) {
+        ESP_LOGE(TAG, "Cannot start HA history delivery task");
         cJSON_Delete(delivery->history);
         cJSON_Delete(delivery->error);
         free(request);
@@ -838,15 +1004,21 @@ static void app_ha_history_ws_result_cb(ha_ws_client_t *client,
     }
 }
 
-static void app_ha_history_delivery_task(void *arg)
+static void app_ha_history_deliver(void *arg)
 {
     app_ha_history_delivery_t *delivery = arg;
     if (delivery && delivery->request && delivery->request->callback) {
+        ESP_LOGI(TAG, "HA result id=%d stack minimum free before callback=%u bytes",
+                 delivery->request_id,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
         delivery->request->callback(delivery->request_id,
                                     delivery->result,
                                     delivery->history,
                                     delivery->error,
                                     delivery->request->user_ctx);
+        ESP_LOGI(TAG, "HA result id=%d stack minimum free after callback=%u bytes",
+                 delivery->request_id,
+                 (unsigned)uxTaskGetStackHighWaterMark(NULL));
     }
     if (delivery) {
         cJSON_Delete(delivery->history);
@@ -854,7 +1026,18 @@ static void app_ha_history_delivery_task(void *arg)
         free(delivery->request);
         free(delivery);
     }
+}
+
+static void app_ha_history_delivery_task(void *arg)
+{
+    app_ha_history_deliver(arg);
     vTaskDelete(NULL);
+}
+
+static void app_ha_history_delivery_task_psram(void *arg)
+{
+    app_ha_history_deliver(arg);
+    vTaskDeleteWithCaps(NULL);
 }
 
 static void app_ha_connection_cb(ha_ws_client_t *client,
@@ -905,6 +1088,7 @@ static void app_ha_connection_cb(ha_ws_client_t *client,
     case HA_WS_EVENT_AUTHENTICATED: {
         ESP_LOGI(TAG, "HA data connection authenticated, version=%s", ha_ws_get_ha_version(client));
         ha_screen_light_start(client);
+        app_ha_energy_sync_config(client);
         taskENTER_CRITICAL(&s_ha_data_state_guard);
         bool subscribe_registry = s_ha_registry_subscription_client != client;
         if (subscribe_registry) {
@@ -948,14 +1132,162 @@ static void app_ha_connection_cb(ha_ws_client_t *client,
         break;
     case HA_WS_EVENT_DISCONNECTED:
         ESP_LOGW(TAG, "HA data connection disconnected");
+        app_ha_energy_refresh_all();
         break;
     case HA_WS_EVENT_ERROR:
         ESP_LOGW(TAG, "HA data connection error");
+        app_ha_energy_refresh_all();
         break;
     default:
         break;
     }
     ha_auth_handle_ws_event(event);
+}
+
+void app_ha_energy_refresh_all(void)
+{
+    if (!s_ha_energy_config_lock) return;
+    xSemaphoreTake(s_ha_energy_config_lock, portMAX_DELAY);
+    taskENTER_CRITICAL(&s_ha_data_state_guard);
+    ha_energy_store_t *default_store = s_ha_energy_store;
+    taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    if (default_store) (void)ha_energy_store_refresh(default_store);
+    for (app_energy_collection_store_t *entry = s_extra_energy_stores;
+         entry; entry = entry->next) {
+        (void)ha_energy_store_refresh(entry->store);
+    }
+    xSemaphoreGive(s_ha_energy_config_lock);
+}
+
+static void app_ha_energy_restore_period(ha_energy_store_t *store,
+                                         const char *collection_key)
+{
+    if (!store) return;
+
+    time_t current_start, current_end;
+    if (ha_energy_store_get_period(store, &current_start, &current_end)) {
+        return;
+    }
+
+    time_t saved_start, saved_end;
+    bool found = false;
+    const char *key = collection_key ? collection_key : "";
+    esp_err_t err = ui_preferences_get_energy_period(
+        key, &saved_start, &saved_end, &found);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to restore Energy period for collection %s: %s",
+                 key, esp_err_to_name(err));
+        return;
+    }
+    if (!found) return;
+
+    err = ha_energy_store_set_period(store, saved_start, saved_end);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to apply saved Energy period for collection %s: %s",
+                 key, esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "Restored saved Energy period for collection %s", key);
+    }
+}
+
+static void app_ha_energy_sync_config(ha_ws_client_t *client)
+{
+    if (!s_ha_energy_config_lock) return;
+    xSemaphoreTake(s_ha_energy_config_lock, portMAX_DELAY);
+    char **keys = NULL;
+    size_t key_count = 0;
+    esp_err_t err = screen_get_energy_collection_keys(
+        &keys, &key_count);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to inspect Energy collection keys: %s",
+                 esp_err_to_name(err));
+        xSemaphoreGive(s_ha_energy_config_lock);
+        return;
+    }
+    taskENTER_CRITICAL(&s_ha_data_state_guard);
+    ha_energy_store_t *default_store =
+        client == s_ha_ws_client ? s_ha_energy_store : NULL;
+    taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    if (!default_store) {
+        screen_free_energy_collection_keys(keys, key_count);
+        xSemaphoreGive(s_ha_energy_config_lock);
+        return;
+    }
+
+    app_ha_energy_restore_period(default_store, "");
+
+    bool default_enabled = false;
+    for (size_t i = 0; i < key_count; i++) {
+        const char *key = keys[i];
+        if (key[0] == '\0') {
+            default_enabled = true;
+            continue;
+        }
+        app_energy_collection_store_t *entry = NULL;
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        for (entry = s_extra_energy_stores; entry; entry = entry->next) {
+            if (strcmp(entry->key, key) == 0) break;
+        }
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+        if (!entry) {
+            entry = calloc(1, sizeof(*entry));
+            if (!entry) {
+                ESP_LOGE(TAG, "No memory for Energy collection %s", key);
+                continue;
+            }
+            strlcpy(entry->key, key, sizeof(entry->key));
+            const ha_energy_store_config_t config = {
+                .ws_client = client,
+                .entity_store = app_get_ha_entity_store(),
+                .max_sources = 24,
+                .event_queue_size = 8,
+                .worker_stack_size = 8192,
+                .worker_priority = 4,
+                .prefer_external_memory = true,
+                .event_cb = app_ha_energy_changed_cb,
+                .user_ctx = entry->key,
+            };
+            err = ha_energy_store_create(&config, &entry->store);
+            if (err == ESP_OK) err = ha_energy_store_start(entry->store);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "Failed to start Energy collection %s: %s",
+                         key, esp_err_to_name(err));
+                if (entry->store) ha_energy_store_destroy(entry->store);
+                free(entry);
+                continue;
+            }
+            taskENTER_CRITICAL(&s_ha_data_state_guard);
+            entry->next = s_extra_energy_stores;
+            s_extra_energy_stores = entry;
+            taskEXIT_CRITICAL(&s_ha_data_state_guard);
+        }
+        app_ha_energy_restore_period(entry->store, key);
+        err = ha_energy_store_set_enabled(entry->store, true);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to enable Energy collection %s: %s",
+                     key, esp_err_to_name(err));
+        }
+    }
+    err = ha_energy_store_set_enabled(default_store, default_enabled);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to enable default Energy collection: %s",
+                 esp_err_to_name(err));
+    }
+    for (app_energy_collection_store_t *entry = s_extra_energy_stores;
+         entry; entry = entry->next) {
+        bool configured = false;
+        for (size_t i = 0; i < key_count; i++) {
+            if (strcmp(entry->key, keys[i]) == 0) {
+                configured = true;
+                break;
+            }
+        }
+        if (!configured) (void)ha_energy_store_set_enabled(entry->store, false);
+    }
+    ESP_LOGI(TAG, "HA Energy Store configured for %u collection(s)",
+             (unsigned)key_count);
+    screen_free_energy_collection_keys(keys, key_count);
+    xSemaphoreGive(s_ha_energy_config_lock);
 }
 
 static bool app_ha_registry_client_is_current(ha_ws_client_t *client)
@@ -1115,6 +1447,17 @@ static void app_ha_registry_event_cb(ha_ws_client_t *client,
             ESP_LOGW(TAG,
                      "Failed to refresh HA entity options after registry update: %s",
                      esp_err_to_name(err));
+        }
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        ha_energy_store_t *energy_store = s_ha_energy_store;
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+        if (energy_store) {
+            esp_err_t refresh_err = ha_energy_store_refresh(energy_store);
+            if (refresh_err != ESP_OK) {
+                ESP_LOGW(TAG,
+                         "Failed to refresh HA Energy metadata after registry update: %s",
+                         esp_err_to_name(refresh_err));
+            }
         }
         return;
     }
@@ -1589,6 +1932,43 @@ static void app_ha_entity_changed_cb(ha_entity_store_t *store,
     }
 }
 
+static void app_ha_energy_changed_cb(ha_energy_store_t *store,
+                                     const ha_energy_store_snapshot_t *snapshot,
+                                     void *user_ctx)
+{
+    const char *collection_key = user_ctx;
+    if (!snapshot) return;
+
+    /* Energy Store callbacks run on its worker task. Keep every LVGL object
+     * mutation on the same serialized path used by Entity Store updates.
+     * Unlike best-effort entity label updates, losing a collection revision
+     * can leave every Energy consumer on a different period, so wait briefly
+     * and retry before reporting a dropped refresh. */
+    bool locked = false;
+    for (unsigned attempt = 0; attempt < 3; attempt++) {
+        if (lvgl_port_lock(500)) {
+            locked = true;
+            break;
+        }
+        if (attempt < 2) vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (!locked) {
+        ESP_LOGW(TAG,
+                 "Energy UI refresh failed after LVGL lock retries: collection=%s revision=%" PRIu32,
+                 collection_key ? collection_key : "", snapshot->revision);
+        return;
+    }
+
+    if (app_get_ha_energy_store_for_key(collection_key) == store) {
+        time_t start, end;
+        if (ha_energy_store_get_period(store, &start, &end)) {
+            screen_ui_apply_energy_period(collection_key, start, end);
+        }
+        screen_ui_refresh_energy_collection(collection_key, store);
+    }
+    lvgl_port_unlock();
+}
+
 static void app_secure_zero(void *data, size_t size)
 {
     volatile unsigned char *cursor = data;
@@ -1606,6 +1986,7 @@ static esp_err_t app_ha_data_start(const ha_auth_connection_info_t *info)
 
     ha_ws_client_t *ws_client = NULL;
     ha_entity_store_t *entity_store = NULL;
+    ha_energy_store_t *energy_store = NULL;
     ha_entity_listener_handle_t *entity_listener = NULL;
     const ha_ws_config_t ws_config = {
         .hass_url = info->hass_url,
@@ -1636,12 +2017,33 @@ static esp_err_t app_ha_data_start(const ha_auth_connection_info_t *info)
         return err;
     }
 
+    const ha_energy_store_config_t energy_store_config = {
+        .ws_client = ws_client,
+        .entity_store = entity_store,
+        .max_sources = 24,
+        .event_queue_size = 8,
+        .worker_stack_size = 8192,
+        .worker_priority = 4,
+        .prefer_external_memory = true,
+        .event_cb = app_ha_energy_changed_cb,
+        .user_ctx = (void *)"",
+    };
+    err = ha_energy_store_create(&energy_store_config, &energy_store);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to create HA Energy Store: %s",
+                 esp_err_to_name(err));
+        ha_entity_store_destroy(entity_store);
+        ha_ws_destroy(ws_client);
+        return err;
+    }
+
     err = ha_entity_store_add_listener(entity_store,
                                        app_ha_entity_changed_cb,
                                        NULL,
                                        &entity_listener);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to register HA entity listener: %s", esp_err_to_name(err));
+        ha_energy_store_destroy(energy_store);
         ha_entity_store_destroy(entity_store);
         ha_ws_destroy(ws_client);
         return err;
@@ -1651,14 +2053,29 @@ static esp_err_t app_ha_data_start(const ha_auth_connection_info_t *info)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to start HA Entity Store: %s", esp_err_to_name(err));
         ha_entity_store_remove_listener(entity_listener);
+        ha_energy_store_destroy(energy_store);
+        ha_entity_store_destroy(entity_store);
+        ha_ws_destroy(ws_client);
+        return err;
+    }
+
+    err = ha_energy_store_start(energy_store);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to start HA Energy Store: %s",
+                 esp_err_to_name(err));
+        ha_entity_store_stop(entity_store);
+        ha_entity_store_remove_listener(entity_listener);
+        ha_energy_store_destroy(energy_store);
         ha_entity_store_destroy(entity_store);
         ha_ws_destroy(ws_client);
         return err;
     }
 
     if (!lvgl_port_lock(0)) {
+        ha_energy_store_stop(energy_store);
         ha_entity_store_stop(entity_store);
         ha_entity_store_remove_listener(entity_listener);
+        ha_energy_store_destroy(energy_store);
         ha_entity_store_destroy(entity_store);
         ha_ws_close(ws_client);
         ha_ws_destroy(ws_client);
@@ -1667,6 +2084,7 @@ static esp_err_t app_ha_data_start(const ha_auth_connection_info_t *info)
     taskENTER_CRITICAL(&s_ha_data_state_guard);
     s_ha_ws_client = ws_client;
     s_ha_entity_store = entity_store;
+    s_ha_energy_store = energy_store;
     s_ha_transport_connected = false;
     taskEXIT_CRITICAL(&s_ha_data_state_guard);
     s_ha_entity_listener = entity_listener;
@@ -1680,6 +2098,7 @@ static esp_err_t app_ha_data_start(const ha_auth_connection_info_t *info)
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
              CONFIG_HA_WS_TASK_STACK_SIZE);
+    app_ha_energy_sync_config(ws_client);
     err = ha_ws_connect(ws_client);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to connect HA data WebSocket: %s", esp_err_to_name(err));
@@ -1696,39 +2115,81 @@ static bool app_ha_data_stop(void)
     if (!ha_screen_light_stop()) {
         return false;
     }
+    if (!s_ha_energy_config_lock) return false;
+    xSemaphoreTake(s_ha_energy_config_lock, portMAX_DELAY);
     taskENTER_CRITICAL(&s_ha_data_state_guard);
     ha_ws_client_t *ws_client = s_ha_ws_client ? s_ha_ws_client : s_ha_ws_cleanup_pending;
     ha_entity_store_t *entity_store = s_ha_entity_store
                                           ? s_ha_entity_store
                                           : s_ha_entity_store_cleanup_pending;
+    ha_energy_store_t *energy_store = s_ha_energy_store
+                                          ? s_ha_energy_store
+                                          : s_ha_energy_store_cleanup_pending;
+    app_energy_collection_store_t *extra_stores = s_extra_energy_stores
+        ? s_extra_energy_stores : s_extra_energy_stores_cleanup_pending;
     taskEXIT_CRITICAL(&s_ha_data_state_guard);
     ha_entity_listener_handle_t *entity_listener = s_ha_entity_listener;
-    if (!ws_client && !entity_store) {
+    if (!ws_client && !entity_store && !energy_store && !extra_stores) {
         light_favorite_colors_store_clear();
         cover_favorite_positions_store_clear();
+        xSemaphoreGive(s_ha_energy_config_lock);
         return true;
     }
 
     if (!lvgl_port_lock(1000)) {
         ESP_LOGE(TAG, "Failed to lock LVGL while stopping HA entity data layer");
+        xSemaphoreGive(s_ha_energy_config_lock);
         return false;
     }
     light_favorite_colors_store_clear();
     cover_favorite_positions_store_clear();
     ha_history_stream_detach_client(ws_client);
     screen_ui_set_entity_store(NULL);
+    screen_ui_refresh_energy_all(NULL);
     taskENTER_CRITICAL(&s_ha_data_state_guard);
     s_ha_ws_client = NULL;
     s_ha_entity_store = NULL;
+    s_ha_energy_store = NULL;
+    s_extra_energy_stores = NULL;
     s_ha_registry_subscription_client = NULL;
     s_ha_transport_connected = false;
     s_ha_ws_cleanup_pending = ws_client;
     s_ha_entity_store_cleanup_pending = entity_store;
+    s_ha_energy_store_cleanup_pending = energy_store;
+    s_extra_energy_stores_cleanup_pending = extra_stores;
     taskEXIT_CRITICAL(&s_ha_data_state_guard);
     s_ha_entity_listener = NULL;
     lvgl_port_unlock();
+    xSemaphoreGive(s_ha_energy_config_lock);
 
     ha_entity_store_remove_listener(entity_listener);
+    while (extra_stores) {
+        app_energy_collection_store_t *next = extra_stores->next;
+        esp_err_t err = ha_energy_store_destroy(extra_stores->store);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to destroy Energy collection %s: %s",
+                     extra_stores->key, esp_err_to_name(err));
+            return false;
+        }
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        s_extra_energy_stores_cleanup_pending = next;
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+        free(extra_stores);
+        extra_stores = next;
+    }
+    if (energy_store) {
+        esp_err_t err = ha_energy_store_destroy(energy_store);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to destroy HA Energy Store: %s",
+                     esp_err_to_name(err));
+            return false;
+        }
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        if (s_ha_energy_store_cleanup_pending == energy_store) {
+            s_ha_energy_store_cleanup_pending = NULL;
+        }
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    }
     if (entity_store) {
         esp_err_t err = ha_entity_store_stop(entity_store);
         if (err != ESP_OK) {
@@ -1844,6 +2305,17 @@ static void app_ha_auth_event_handler(void *arg,
         return;
     }
 
+    if (event_id == HA_AUTH_EVENT_CONNECTION_SUSPEND_REQUESTED) {
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        s_ha_auth_connection_suspended = true;
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    }
+    else if (event_id == HA_AUTH_EVENT_CONNECTION_INFO_CHANGED) {
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        s_ha_auth_connection_suspended = false;
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+    }
+
     if (s_ha_data_reconcile_queue && event_id != HA_AUTH_EVENT_STATUS_CHANGED) {
         app_ha_data_post_request(event_id == HA_AUTH_EVENT_CONNECTION_SUSPEND_REQUESTED
                                      ? APP_HA_DATA_REQUEST_STOP
@@ -1873,7 +2345,7 @@ static void app_lcd_prepare_black_frame(void)
     lvgl_port_unlock();
 }
 
-static void app_lcd_enable_after_first_frame(uint8_t brightness)
+static void app_lcd_enable_after_first_frame(uint8_t manual_brightness)
 {
     TickType_t start = xTaskGetTickCount();
     TickType_t timeout = pdMS_TO_TICKS(APP_LCD_FIRST_FRAME_TIMEOUT_MS);
@@ -1899,7 +2371,7 @@ static void app_lcd_enable_after_first_frame(uint8_t brightness)
 
     /* The SPI flush finishes asynchronously after LVGL submits the frame. */
     vTaskDelay(pdMS_TO_TICKS(APP_LCD_FLUSH_SETTLE_MS));
-    ESP_ERROR_CHECK(bsp_lcd_br_set(brightness));
+    ESP_ERROR_CHECK(night_mode_display_ready(manual_brightness));
 }
 
 static bool app_set_notification_active(screen_notification_type_t type, bool active)
@@ -2263,6 +2735,18 @@ static void app_ha_data_task(void *arg)
                 continue;
             }
             taskENTER_CRITICAL(&s_ha_data_state_guard);
+            bool auth_suspended = s_ha_auth_connection_suspended;
+            taskEXIT_CRITICAL(&s_ha_data_state_guard);
+            if (auth_suspended) {
+                esp_err_t confirm_err = ha_auth_confirm_connection_suspended();
+                if (confirm_err != ESP_OK &&
+                    confirm_err != ESP_ERR_INVALID_STATE) {
+                    ESP_LOGW(TAG,
+                             "Failed to confirm HA data connection stop: %s",
+                             esp_err_to_name(confirm_err));
+                }
+            }
+            taskENTER_CRITICAL(&s_ha_data_state_guard);
             bool ota_suspended =
                 s_ha_ota_connection_state == APP_HA_OTA_CONNECTION_SUSPENDED;
             taskEXIT_CRITICAL(&s_ha_data_state_guard);
@@ -2274,6 +2758,27 @@ static void app_ha_data_task(void *arg)
                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                          (unsigned)heap_caps_get_largest_free_block(
                              MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+            }
+            continue;
+        }
+
+        taskENTER_CRITICAL(&s_ha_data_state_guard);
+        bool auth_suspended = s_ha_auth_connection_suspended;
+        taskEXIT_CRITICAL(&s_ha_data_state_guard);
+        if (auth_suspended) {
+            if (!app_ha_data_stop()) {
+                ESP_LOGW(TAG,
+                         "Retrying HA data layer stop for authorization operation");
+                vTaskDelay(pdMS_TO_TICKS(20));
+                app_ha_data_post_request(APP_HA_DATA_REQUEST_STOP);
+                continue;
+            }
+            esp_err_t confirm_err = ha_auth_confirm_connection_suspended();
+            if (confirm_err != ESP_OK &&
+                confirm_err != ESP_ERR_INVALID_STATE) {
+                ESP_LOGW(TAG,
+                         "Failed to confirm HA data connection stop: %s",
+                         esp_err_to_name(confirm_err));
             }
             continue;
         }
@@ -2346,10 +2851,20 @@ static esp_err_t app_ha_data_manager_init(void)
         s_ha_data_reconcile_queue = NULL;
         return ESP_ERR_NO_MEM;
     }
+    s_ha_energy_config_lock = xSemaphoreCreateMutex();
+    if (!s_ha_energy_config_lock) {
+        vSemaphoreDelete(s_ha_registry_pending_lock);
+        s_ha_registry_pending_lock = NULL;
+        vQueueDelete(s_ha_data_reconcile_queue);
+        s_ha_data_reconcile_queue = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     s_ha_registry_removal_queue = xQueueCreate(
         APP_HA_REGISTRY_SIGNAL_QUEUE_LENGTH,
         sizeof(uint8_t));
     if (!s_ha_registry_removal_queue) {
+        vSemaphoreDelete(s_ha_energy_config_lock);
+        s_ha_energy_config_lock = NULL;
         vSemaphoreDelete(s_ha_registry_pending_lock);
         s_ha_registry_pending_lock = NULL;
         vQueueDelete(s_ha_data_reconcile_queue);
@@ -2364,6 +2879,8 @@ static esp_err_t app_ha_data_manager_init(void)
     if (err != ESP_OK) {
         vQueueDelete(s_ha_registry_removal_queue);
         s_ha_registry_removal_queue = NULL;
+        vSemaphoreDelete(s_ha_energy_config_lock);
+        s_ha_energy_config_lock = NULL;
         vSemaphoreDelete(s_ha_registry_pending_lock);
         s_ha_registry_pending_lock = NULL;
         vQueueDelete(s_ha_data_reconcile_queue);
@@ -2384,6 +2901,8 @@ static esp_err_t app_ha_data_manager_init(void)
                                      app_ha_auth_event_handler);
         vQueueDelete(s_ha_registry_removal_queue);
         s_ha_registry_removal_queue = NULL;
+        vSemaphoreDelete(s_ha_energy_config_lock);
+        s_ha_energy_config_lock = NULL;
         vSemaphoreDelete(s_ha_registry_pending_lock);
         s_ha_registry_pending_lock = NULL;
         vQueueDelete(s_ha_data_reconcile_queue);
@@ -2404,6 +2923,8 @@ static esp_err_t app_ha_data_manager_init(void)
                                      app_ha_auth_event_handler);
         vQueueDelete(s_ha_registry_removal_queue);
         s_ha_registry_removal_queue = NULL;
+        vSemaphoreDelete(s_ha_energy_config_lock);
+        s_ha_energy_config_lock = NULL;
         vSemaphoreDelete(s_ha_registry_pending_lock);
         s_ha_registry_pending_lock = NULL;
         vQueueDelete(s_ha_data_reconcile_queue);
@@ -2441,8 +2962,8 @@ void app_init(void)
 
     network_init();
 
-    sys_time_init();
     night_mode_init();
+    sys_time_init();
 
     esp_err_t auto_check_err = firmware_auto_check_init();
     if (auto_check_err != ESP_OK) {
@@ -2487,9 +3008,9 @@ void app_init(void)
                  esp_err_to_name(rotation_notify_err));
     }
     device_info_t *device_info = webserver_config_get_device_info();
-    uint8_t startup_brightness = device_info && device_info->brightness != 0
-                                     ? device_info->brightness
-                                     : 100;
+    uint8_t startup_manual_brightness = device_info && device_info->brightness != 0
+                                            ? device_info->brightness
+                                            : 100;
     app_lcd_prepare_black_frame();
 
     screen_lock_init();
@@ -2512,7 +3033,7 @@ void app_init(void)
                                                  NULL);
     }
 
-    app_lcd_enable_after_first_frame(startup_brightness);
+    app_lcd_enable_after_first_frame(startup_manual_brightness);
 
     app_notification_manager_init();
 

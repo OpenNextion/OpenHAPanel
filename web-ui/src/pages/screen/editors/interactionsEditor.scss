@@ -1,0 +1,57 @@
+.interaction-fields { margin:0; border:0; }
+.interaction-fields {
+    display: grid;
+    padding: 0 0.625rem 0.75rem;
+    gap: 1.25rem;
+}
+.behavior-field {
+    display: flex;
+    min-width: 0;
+    min-height: 3.5rem;
+    padding: 0.5rem 0.75rem 0.375rem;
+    flex-direction: column;
+    border-bottom: 0.0625rem solid var(--bs-secondary-color);
+    border-radius: 0.5rem 0.5rem 0 0;
+    background: var(--entity-field-bg);
+    color: var(--bs-secondary-color);
+    font-size: 0.75rem;
+}
+.interaction-fields :global(.dropdown) {
+    width: 100%;
+    min-width: 0;
+    color: var(--bs-body-color);
+    font-size: 0.875rem;
+}
+.interaction-fields :global(.dropdown-toggle) {
+    min-height: 1.3125rem;
+}
+.interaction-fields :global(.dropdown-menu) {
+    left: -0.75rem;
+    width: calc(100% + 1.5rem) !important;
+    max-width: none;
+    max-height: 12rem;
+    margin-top: 0.375rem;
+    padding: 0;
+    overflow-y: auto;
+    border-radius: 0.75rem;
+    background: var(--interaction-menu-bg);
+}
+.interaction-fields :global(.dropdown-item) {
+    display: flex;
+    min-height: 2.5rem;
+    padding: 0 0.75rem;
+    align-items: center;
+    color: var(--bs-body-color);
+    line-height: 1.25rem;
+}
+.interaction-fields :global(.label-content) {
+    overflow: hidden;
+}
+.interaction-fields :global(.label-content > span) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.interaction-fields :global(.arrow) {
+    font-size: 0.625rem;
+}

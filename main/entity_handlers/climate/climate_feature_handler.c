@@ -18,7 +18,6 @@
 
 #define CLIMATE_SELECT_MAX_OPTIONS 16
 #define CLIMATE_SLIDER_OFF_COLOR         0x9E9E9E
-#define CLIMATE_SLIDER_UNAVAILABLE_COLOR 0x6F6F6F
 #define CLIMATE_SELECT_SURFACE_DARK      0x242424
 #define CLIMATE_SELECT_BUTTON_LIGHT      0xE3E3E3
 #define CLIMATE_SELECT_TEXT_LIGHT        0x333333
@@ -469,7 +468,8 @@ static uint32_t climate_humidity_fill_color(const ha_entity_snapshot_t *snapshot
                                             bool available)
 {
     if (!available) {
-        return CLIMATE_SLIDER_UNAVAILABLE_COLOR;
+        return climate_light_theme() ? CLIMATE_SELECT_DISABLED_LIGHT
+                                     : CLIMATE_SELECT_DISABLED_DARK;
     }
     const char *mode = snapshot ? snapshot->state : "off";
     if (!mode || strcmp(mode, "off") == 0) {
@@ -685,8 +685,18 @@ static void climate_feature_update(entity_feature_instance_t *instance,
         const lv_color_t color =
             lv_color_hex(climate_humidity_fill_color(snapshot, available));
         ha_control_slider_set_active_color_raw(instance->control, color);
-        ha_control_slider_set_off_track_style(instance->control, color,
-                                              LV_OPA_20);
+        if (available) {
+            ha_control_slider_use_auto_background(instance->control);
+            ha_control_slider_set_off_track_style(instance->control, color,
+                                                  LV_OPA_20);
+        } else {
+            const lv_color_t surface = lv_color_hex(
+                climate_light_theme() ? CLIMATE_SELECT_BUTTON_LIGHT
+                                      : CLIMATE_SELECT_SURFACE_DARK);
+            ha_control_slider_set_background_color(instance->control, surface);
+            ha_control_slider_set_off_track_style(instance->control, surface,
+                                                  LV_OPA_COVER);
+        }
         ha_control_slider_set_disabled(instance->control, !available);
         return;
     }

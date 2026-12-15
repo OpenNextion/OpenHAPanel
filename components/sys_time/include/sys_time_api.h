@@ -65,6 +65,22 @@ bool sys_time_get_dst_sync_status(void);
  */
 int sys_time_get_time_info(timezone_info_t *info);
 
+/** UTC offset for a specific timestamp, using the configured DST transition. */
+int32_t sys_time_get_utc_offset_at(time_t utc_time);
+
+/** Convert a local wall-clock timestamp to UTC near a reference UTC time. */
+time_t sys_time_local_wall_to_utc_near(time_t local_wall_time,
+                                       time_t reference_utc_time);
+
+/**
+ * Convert between a timezone-local wall time encoded in time_t and UTC.
+ * The conversion uses the synchronized current offset and, when available,
+ * the next DST transition. Historical DST transitions are not retained by
+ * sys_time, so callers needing older timezone rules must provide that data.
+ */
+bool sys_time_local_wall_to_utc(time_t local_wall_time, time_t *utc_time);
+bool sys_time_utc_to_local_wall(time_t utc_time, time_t *local_wall_time);
+
 /**
  * @brief Retrieves the system run time in milliseconds.
  *

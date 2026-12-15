@@ -1,5 +1,6 @@
 #include "ha_entity_store.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1413,6 +1414,19 @@ esp_err_t ha_entity_store_get(ha_entity_store_t *store,
         cJSON_GetObjectItemCaseSensitive(entry->attributes, "state_class") != NULL;
     out->has_display_precision = entry->has_display_precision;
     out->display_precision = entry->display_precision;
+    const cJSON *step_item = entry->attributes ?
+        cJSON_GetObjectItemCaseSensitive(entry->attributes, "step") : NULL;
+    const char *step_text = cJSON_IsString(step_item) ? step_item->valuestring : NULL;
+    char *step_end = NULL;
+    double step_value = cJSON_IsNumber(step_item) ? step_item->valuedouble :
+        step_text ? strtod(step_text, &step_end) : NAN;
+    char *state_end = NULL;
+    double state_value = entry->state ? strtod(entry->state, &state_end) : NAN;
+    out->integer_step_and_state = isfinite(step_value) &&
+        (!step_text || (step_end != step_text && *step_end == 0)) &&
+        floor(step_value) == step_value && isfinite(state_value) &&
+        entry->state && state_end != entry->state && *state_end == 0 &&
+        floor(state_value) == state_value;
     copy_string(out->last_updated,
                 sizeof(out->last_updated),
                 entry->last_updated);

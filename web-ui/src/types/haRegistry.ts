@@ -55,6 +55,7 @@ export interface IHassStateEntry {
     attributes?: {
         friendly_name?: string | null;
         icon?: string | null;
+        assumed_state?: boolean;
         [key: string]: unknown;
     };
     [key: string]: unknown;

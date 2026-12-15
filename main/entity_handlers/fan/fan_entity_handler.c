@@ -6,6 +6,7 @@
 #include "assets/ha_ui_assets.h"
 #include <lvgl_private.h>
 #include "assets/mdi_symbol_def.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "entity_handlers/ha_datetime_format.h"
 #include "screen/components/ha_relative_time_label.h"
 #include "bsp_lcd.h"
@@ -49,6 +50,7 @@ static void fan_label_set_display_text(lv_obj_t *label, const char *text)
 #define FAN_VSLIDER_WIDTH          80
 #define FAN_VSLIDER_HEIGHT         196
 #define FAN_VSLIDER_RADIUS         20
+#define FAN_VSLIDER_FILL_RADIUS    8
 #define FAN_VSLIDER_COLOR          0x08AECA
 #define FAN_VSLIDER_BG_OPA         LV_OPA_20
 #define FAN_VSLIDER_BG             FAN_VSLIDER_COLOR
@@ -169,7 +171,7 @@ static uint32_t fan_theme_color(uint32_t dark_color, uint32_t light_color)
 #define FAN_HSLIDER_Y_LANDSCAPE           126
 #define FAN_HSLIDER_W_LANDSCAPE           70
 #define FAN_HSLIDER_H_LANDSCAPE           174
-#define FAN_HSLIDER_RADIUS_LANDSCAPE      12
+#define FAN_HSLIDER_RADIUS_LANDSCAPE      20
 #define FAN_HSLIDER_INDICATOR_W_LANDSCAPE 46
 #define FAN_HSLIDER_INDICATOR_H_LANDSCAPE 4
 #define FAN_HSLIDER_INDICATOR_R_LANDSCAPE 14
@@ -246,6 +248,7 @@ typedef struct {
     bool available;
     bool on;
     bool state_unknown;
+    bool assumed_state;
     uint32_t supported_features;
 
     /* Speed */
@@ -280,6 +283,7 @@ typedef struct {
     fan_main_control_kind_t main_control_kind;
     lv_obj_t *main_control_track;
     lv_obj_t *main_control_knob;
+    lv_obj_t *assumed_power_buttons;
     lv_obj_t *main_option_boxes[6];
     lv_obj_t *main_option_icons[6];
     lv_obj_t *main_option_labels[6];
@@ -376,6 +380,11 @@ static void fan_call_toggle(const char *entity_id)
     }
 }
 
+static void fan_call_power(const char *entity_id, bool on)
+{
+    fan_call_service_data(entity_id, on ? "turn_on" : "turn_off", NULL);
+}
+
 /* ---------------------------------------------------------------------------
  * State readers
  * ------------------------------------------------------------------------- */
@@ -396,9 +405,12 @@ static void fan_read_page_state(const entity_more_info_context_t *context,
 
     snprintf(page->entity_id, sizeof(page->entity_id), "%s", id);
     page->available =
-        !entity_handler_snapshot_is_unavailable(&context->snapshot);
+        !entity_handler_snapshot_is_service_unavailable(&context->snapshot);
     page->on = strcmp(context->snapshot.state, "on") == 0;
     page->state_unknown = strcmp(context->snapshot.state, "unknown") == 0;
+    page->assumed_state = false;
+    ha_entity_store_get_attr_bool(store, id, "assumed_state",
+                                  &page->assumed_state);
     page->close = context->close;
     page->close_user_data = context->close_user_data;
 
@@ -575,8 +587,7 @@ static esp_err_t fan_render_tile(ha_entity_store_t *store,
     model->icon_circle_background_color = model->icon_color;
     model->icon_circle_background_color_light = model->icon_color;
     double pct = 0;
-    if (
-        ha_entity_store_get_attr_number(store,
+    if (ha_entity_store_get_attr_number(store,
                                         snapshot->entity_id,
                                         "percentage",
                                         &pct) == ESP_OK) {
@@ -587,9 +598,9 @@ static esp_err_t fan_render_tile(ha_entity_store_t *store,
         return ESP_OK;
     }
 
-    // entity_handler_copy_snapshot_state(model->state_text,
-    //                                    sizeof(model->state_text),
-    //                                    snapshot);
+    entity_handler_copy_snapshot_state(model->state_text,
+                                       sizeof(model->state_text),
+                                       snapshot);
     return ESP_OK;
 }
 
@@ -1062,10 +1073,24 @@ static esp_err_t fan_more_info_update(
     }
 
     fan_read_page_state(context, page);
+
+    const bool needs_assumed_buttons =
+        page->assumed_state || page->state_unknown;
+    if (needs_assumed_buttons != (page->assumed_power_buttons != NULL)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
     const int target_pct = page->on ? page->percentage : 0;
 
     fan_update_state_label(page);
-    if (page->main_control_track) {
+    if (page->assumed_power_buttons) {
+        ha_control_button_group_set_state(page->assumed_power_buttons,
+                                           !page->state_unknown,
+                                           page->on);
+        ha_control_button_group_set_disabled(page->assumed_power_buttons,
+                                              !page->available);
+    }
+    else if (page->main_control_track) {
         fan_update_main_control_visual(page);
         page->initial_visual_setup_done = true;
     }
@@ -1675,7 +1700,7 @@ static void fan_build_vertical_slider(lv_obj_t *parent, fan_more_info_page_t *pa
                                   lv_color_hex(FAN_VSLIDER_COLOR), 0);
         lv_obj_set_style_bg_opa(page->slider_fill, LV_OPA_COVER, 0);
         lv_obj_set_style_radius(page->slider_fill,
-                                FAN_HSLIDER_RADIUS_LANDSCAPE, 0);
+                                FAN_VSLIDER_FILL_RADIUS, 0);
 
         page->slider_handle = lv_obj_create(track);
         lv_obj_remove_style_all(page->slider_handle);
@@ -1767,7 +1792,7 @@ static void fan_build_vertical_slider(lv_obj_t *parent, fan_more_info_page_t *pa
     lv_obj_set_style_bg_color(page->slider_fill,
                               lv_color_hex(FAN_VSLIDER_COLOR), 0);
     lv_obj_set_style_bg_opa(page->slider_fill, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(page->slider_fill, FAN_VSLIDER_RADIUS, 0);
+    lv_obj_set_style_radius(page->slider_fill, FAN_VSLIDER_FILL_RADIUS, 0);
 
     page->slider_handle = lv_obj_create(track);
     lv_obj_remove_style_all(page->slider_handle);
@@ -2429,6 +2454,50 @@ static void fan_build_bottom_bar_v2(lv_obj_t *parent,
 }
 
 /* ---------------------------------------------------------------------------
+ * More Info page: assumed-state on/off buttons
+ * ------------------------------------------------------------------------- */
+
+static void fan_assumed_power_changed(bool on, void *user_data)
+{
+    fan_more_info_page_t *page = user_data;
+    if (!page) {
+        return;
+    }
+    page->on = on;
+    page->state_unknown = false;
+    fan_update_state_label(page);
+    fan_call_power(page->entity_id, on);
+}
+
+static void fan_build_assumed_power_buttons(lv_obj_t *parent,
+                                            fan_more_info_page_t *page)
+{
+    const bool landscape = bsp_lcd_is_landscape();
+    const int x = (landscape ? FAN_SWITCH_X_LANDSCAPE : FAN_SWITCH_X) +
+                  FAN_SWITCH_INSET;
+    const int y = landscape ? FAN_SWITCH_Y_LANDSCAPE : FAN_SWITCH_Y;
+    const int h = landscape ? FAN_SWITCH_H_LANDSCAPE : FAN_SWITCH_H;
+
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_FAN,
+        .off_symbol = MDI_SYMBOL_FAN_OFF,
+        .on_active_color = FAN_TILE_ICON_ON,
+    };
+    lv_obj_t *control = ha_control_button_group_create(parent, &config);
+    if (!control) {
+        return;
+    }
+    lv_obj_set_pos(control, x, y);
+    ha_control_button_group_set_height(control, h);
+    ha_control_button_group_set_state(control, !page->state_unknown, page->on);
+    ha_control_button_group_set_disabled(control, !page->available);
+    ha_control_button_group_set_change_cb(control,
+                                           fan_assumed_power_changed,
+                                           page);
+    page->assumed_power_buttons = control;
+}
+
+/* ---------------------------------------------------------------------------
  * More Info page: main render entry
  * ------------------------------------------------------------------------- */
 
@@ -2477,7 +2546,10 @@ static esp_err_t fan_render_more_info(
         ha_speed_count = (int)(100.0f / page->percentage_step + 0.5f) + 1;
     }
 
-    if (supports_set_speed && ha_speed_count > 2 &&
+    if (page->assumed_state || page->state_unknown) {
+        fan_build_assumed_power_buttons(root, page);
+    }
+    else if (supports_set_speed && ha_speed_count > 2 &&
         ha_speed_count <= FAN_HA_SPEED_COUNT_MAX) {
         page->speed_count = ha_speed_count - 1;
         fan_build_speed_buttons(root, page);

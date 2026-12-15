@@ -2,12 +2,19 @@
 	--bs-body-font-family: Roboto, "PingFang SC", system-ui, sans-serif;
 	font-family: var(--bs-body-font-family);
 	font-synthesis: none;
+	--screen-chart-legend-font-size: 0.57rem;
+	--screen-card-border-radius: 0.75rem;
 	--sidebar-width: 264px;
 	--topbar-height: 72px;
 	--top-tips-min-height: 40px;
 	--top-tips-height: 40px;
 	--footer-height: 76px;
 	--auth-header-space: 3rem;
+}
+
+.screen-config-device-preview,
+.screen-entity-dragged-preview {
+	--screen-card-border-radius: 0.5rem;
 }
 
 html,

@@ -76,6 +76,9 @@ bool i18n_format_date(char *output, size_t size, unsigned year,
 bool i18n_format_datetime(char *output, size_t size, unsigned year,
                           unsigned month, unsigned day, unsigned hour,
                           unsigned minute);
+/* Format a 24-hour clock time using the locale pattern from HA's formatTime. */
+bool i18n_format_time(char *output, size_t size, unsigned hour,
+                      unsigned minute, const char *locale_code);
 /* Format protocol/canonical numbers only. Parsing and HA service payloads must
  * continue to use the locale-independent '.' decimal separator. */
 bool i18n_format_number(char *output, size_t size, const char *number,

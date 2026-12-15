@@ -75,6 +75,7 @@ typedef struct {
 static void history_chart_event_cb(lv_event_t *event);
 static void history_chart_indev_pressed_cb(lv_event_t *event);
 static void history_chart_delete_cb(lv_event_t *event);
+static void history_chart_tooltip_delete_cb(lv_event_t *event);
 
 static int32_t history_chart_draw_y(double value,
                                     double axis_min,
@@ -289,6 +290,7 @@ static void history_chart_render_message(lv_obj_t *root, const char *text)
     ui_i18n_label_set_text(label, text ? text : "");
     lv_obj_set_style_text_font(label, ha_ui_font_regular(16), 0);
     lv_obj_set_style_text_color(label, lv_color_hex(0x666666), 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_pos(label, 12, 72);
 }
 
@@ -783,25 +785,17 @@ static void history_chart_event_cb(lv_event_t *event)
     lv_obj_remove_flag(history->tooltip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_update_layout(history->tooltip);
 
+    lv_area_t chart_coords;
+    lv_obj_get_coords(history->chart, &chart_coords);
     const int32_t tooltip_width = lv_obj_get_width(history->tooltip);
     const int32_t tooltip_height = lv_obj_get_height(history->tooltip);
-    int32_t tooltip_x = history->chart_x + point.x + 8;
-    int32_t chart_default_width = bsp_lcd_is_landscape() ? HA_HISTORY_CHART_DEFAULT_WIDTH_LANDSCAPE : HA_HISTORY_CHART_DEFAULT_WIDTH_PORTAIT;
-    if (tooltip_x + tooltip_width > chart_default_width - 6) {
-        tooltip_x = history->chart_x + point.x - tooltip_width - 8;
-    }
-    tooltip_x = LV_CLAMP(4,
-                         tooltip_x,
-                         chart_default_width - tooltip_width - 4);
-
-    int32_t tooltip_y = history_chart_y() + point.y -
-                        tooltip_height / 2;
-    const int32_t root_height = bsp_lcd_is_landscape()
-        ? HA_HISTORY_CHART_DEFAULT_HEIGHT_LANDSCAPE
-        : HA_HISTORY_CHART_DEFAULT_HEIGHT_PORTAIT;
-    const int32_t latest_y = LV_MAX(history_chart_y(),
-                                   root_height - tooltip_height - 4);
-    tooltip_y = LV_CLAMP(history_chart_y(), tooltip_y, latest_y);
+    const int32_t screen_width = lv_obj_get_width(
+        lv_obj_get_screen(history->tooltip));
+    const int32_t tooltip_x = LV_CLAMP(
+        4,
+        (chart_coords.x1 + chart_coords.x2 + 1 - tooltip_width) / 2,
+        screen_width - tooltip_width - 4);
+    const int32_t tooltip_y = chart_coords.y1 - tooltip_height - 4;
     lv_obj_set_pos(history->tooltip, tooltip_x, tooltip_y);
 }
 
@@ -840,6 +834,9 @@ static void history_chart_delete_cb(lv_event_t *event)
     if (!history) {
         return;
     }
+    if (history->tooltip) {
+        lv_obj_delete(history->tooltip);
+    }
     if (history->indev) {
         lv_indev_remove_event_cb_with_user_data(
             history->indev,
@@ -855,6 +852,14 @@ static void history_chart_delete_cb(lv_event_t *event)
     heap_caps_free(history->statistics_pixels);
     lv_free(history->points);
     lv_free(history);
+}
+
+static void history_chart_tooltip_delete_cb(lv_event_t *event)
+{
+    ha_history_chart_t *history = lv_event_get_user_data(event);
+    if (history) {
+        history->tooltip = NULL;
+    }
 }
 
 static lv_obj_t *history_chart_create_root(lv_obj_t *parent,
@@ -1102,7 +1107,12 @@ lv_obj_t *ha_history_chart_create(
         return NULL;
     }
 
-    history->tooltip = lv_obj_create(root);
+    /* The tooltip can extend above the chart container in landscape mode. */
+    history->tooltip = lv_obj_create(lv_obj_get_screen(root));
+    lv_obj_add_event_cb(history->tooltip,
+                        history_chart_tooltip_delete_cb,
+                        LV_EVENT_DELETE,
+                        history);
     lv_obj_set_size(history->tooltip, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_layout(history->tooltip, LV_LAYOUT_FLEX);
     lv_obj_set_flex_flow(history->tooltip, LV_FLEX_FLOW_COLUMN);

@@ -7,6 +7,7 @@ extern "C" {
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 
 #include "esp_err.h"
 
@@ -27,6 +28,15 @@ esp_err_t ui_preferences_get_screen_theme(uint8_t *theme);
 
 /** Persist the screen theme value. */
 esp_err_t ui_preferences_set_screen_theme(uint8_t theme);
+
+/** Read a persisted Energy date range for a collection. */
+esp_err_t ui_preferences_get_energy_period(const char *collection_key,
+                                           time_t *start, time_t *end,
+                                           bool *found);
+
+/** Persist the selected Energy date range for a collection. */
+esp_err_t ui_preferences_set_energy_period(const char *collection_key,
+                                           time_t start, time_t end);
 
 /** Clear all persisted UI preferences during a factory reset. */
 esp_err_t ui_preferences_prepare_factory_reset(void);

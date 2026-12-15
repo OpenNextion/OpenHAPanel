@@ -1,3 +1,5 @@
+#include <math.h>
+
 #include "light_preset_colors.h"
 #include "light_detail_theme.h"
 #include "screen_theme.h"
@@ -14,6 +16,9 @@
 #define LIGHT_PRESET_TILE_HEIGHT 56
 #define LIGHT_PRESET_TILE_BUTTON_HEIGHT 36
 #define LIGHT_PRESET_TILE_GAP 8
+#define LIGHT_PRESET_DIVIDER_OPA ((lv_opa_t)31) /* 12% of LV_OPA_COVER */
+#define LIGHT_PRESET_LIGHT_DIVIDER_COLOR 0x000000
+#define LIGHT_PRESET_DARK_DIVIDER_COLOR 0xE1E1E1
 #define LIGHT_PRESET_OFFSET_X \
     ((LIGHT_PRESET_PARENT_WIDTH - \
       (LIGHT_PRESET_COLUMNS * LIGHT_PRESET_BUTTON_SIZE + \
@@ -87,13 +92,21 @@ static void light_preset_colors_set_button_geometry(lv_obj_t *button,
     lv_obj_set_size(button, size, size);
 }
 
+static double light_preset_color_linear_channel(uint8_t channel)
+{
+    const double normalized = (double)channel / 255.0;
+    return normalized <= 0.03928
+        ? normalized / 12.92
+        : pow((normalized + 0.055) / 1.055, 2.4);
+}
+
 static bool light_preset_color_needs_border(light_rgb_t color)
 {
-    const uint8_t min_ch = LV_MIN(color.red,
-                                   LV_MIN(color.green, color.blue));
-    const uint8_t max_ch = LV_MAX(color.red,
-                                   LV_MAX(color.green, color.blue));
-    return min_ch >= 200 && (max_ch - min_ch) <= 60;
+    const double luminance =
+        0.2126 * light_preset_color_linear_channel(color.red) +
+        0.7152 * light_preset_color_linear_channel(color.green) +
+        0.0722 * light_preset_color_linear_channel(color.blue);
+    return luminance > 0.8;
 }
 
 static void light_preset_colors_refresh(light_preset_colors_context_t *context)
@@ -120,26 +133,40 @@ static void light_preset_colors_refresh(light_preset_colors_context_t *context)
                 button,
                 lv_color_make(display.red, display.green, display.blue),
                 0);
+            /* Keep LVGL's pressed state from tinting the favorite color;
+             * the geometry callback supplies the press feedback by growing
+             * the button. */
+            lv_obj_set_style_bg_color(
+                button,
+                lv_color_make(display.red, display.green, display.blue),
+                LV_STATE_PRESSED);
             lv_obj_set_style_bg_color(button,
                 lv_color_make(gray, gray, gray), LV_STATE_DISABLED);
             lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_opa(button,
+                                    context->disabled ? LV_OPA_50
+                                                      : LV_OPA_COVER,
+                                    LV_STATE_PRESSED);
             lv_obj_set_style_bg_opa(button, LV_OPA_50, LV_STATE_DISABLED);
             lv_obj_set_style_recolor_opa(button, LV_OPA_TRANSP,
                                           LV_STATE_DISABLED);
-            if (light_theme &&
-                light_preset_color_needs_border(
-                    context->colors[i].display_rgb)) {
-                const light_rgb_t c = display;
-                const lv_color_t border_color =
-                    lv_color_make((uint8_t)((uint16_t)c.red * 224 / 255),
-                                  (uint8_t)((uint16_t)c.green * 224 / 255),
-                                  (uint8_t)((uint16_t)c.blue * 224 / 255));
+            /* The default LVGL button theme overlays pressed objects with a
+             * black recolor. Disable it so pressing only changes geometry. */
+            lv_obj_set_style_recolor_opa(button, LV_OPA_TRANSP,
+                                          LV_STATE_PRESSED);
+            if (light_preset_color_needs_border(original)) {
+                const lv_color_t border_color = lv_color_hex(
+                    light_theme ? LIGHT_PRESET_LIGHT_DIVIDER_COLOR
+                                : LIGHT_PRESET_DARK_DIVIDER_COLOR);
                 lv_obj_set_style_border_width(button, 2, 0);
                 lv_obj_set_style_border_color(button, border_color, 0);
-                lv_obj_set_style_border_opa(button, LV_OPA_COVER, 0);
+                lv_obj_set_style_border_opa(button,
+                                            LIGHT_PRESET_DIVIDER_OPA,
+                                            0);
                 lv_obj_set_style_border_color(button, border_color,
                                               LV_STATE_DISABLED);
-                lv_obj_set_style_border_opa(button, LV_OPA_50,
+                lv_obj_set_style_border_opa(button,
+                                            LIGHT_PRESET_DIVIDER_OPA,
                                             LV_STATE_DISABLED);
                 lv_obj_set_style_border_width(button, 2,
                                               LV_STATE_DISABLED);
@@ -147,15 +174,21 @@ static void light_preset_colors_refresh(light_preset_colors_context_t *context)
                                               LV_STATE_PRESSED);
                 lv_obj_set_style_border_color(button, border_color,
                                               LV_STATE_PRESSED);
-                lv_obj_set_style_border_opa(button, LV_OPA_COVER,
+                lv_obj_set_style_border_opa(button,
+                                            LIGHT_PRESET_DIVIDER_OPA,
                                             LV_STATE_PRESSED);
             }
             else {
                 lv_obj_set_style_border_width(button, 0, 0);
+                lv_obj_set_style_border_opa(button, LV_OPA_TRANSP, 0);
                 lv_obj_set_style_border_width(button, 0,
                                               LV_STATE_DISABLED);
+                lv_obj_set_style_border_opa(button, LV_OPA_TRANSP,
+                                            LV_STATE_DISABLED);
                 lv_obj_set_style_border_width(button, 0,
                                               LV_STATE_PRESSED);
+                lv_obj_set_style_border_opa(button, LV_OPA_TRANSP,
+                                            LV_STATE_PRESSED);
             }
         }
         else {

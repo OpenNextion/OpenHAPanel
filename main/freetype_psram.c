@@ -8,6 +8,9 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freetype_psram.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define HA_UI_TTF_PATH "/Littlefs/fonts/NotoSansKR-Regular.ttf"
 
@@ -48,6 +51,54 @@ static struct FT_MemoryRec_ s_ft_psram_memory = {
     .realloc = ft_psram_realloc,
 };
 
+bool ha_freetype_preload_psram(void)
+{
+    if (s_font_data) return true;
+
+    FILE *file = fopen(HA_UI_TTF_PATH, "rb");
+    if (!file) return false;
+
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return false;
+    }
+    long size = ftell(file);
+    if (size <= 0 || fseek(file, 0, SEEK_SET) != 0) {
+        fclose(file);
+        return false;
+    }
+
+    FT_Byte *data = heap_caps_malloc((size_t)size,
+                                     MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!data) {
+        fclose(file);
+        ESP_LOGE("freetype_psram", "No contiguous PSRAM for %ld-byte font", size);
+        return false;
+    }
+
+    size_t read_size = 0;
+    while (read_size < (size_t)size) {
+        size_t remaining = (size_t)size - read_size;
+        size_t chunk = remaining < 32 * 1024 ? remaining : 32 * 1024;
+        size_t count = fread(data + read_size, 1, chunk, file);
+        if (count == 0) break;
+        read_size += count;
+        vTaskDelay(1);
+    }
+    fclose(file);
+    if (read_size != (size_t)size) {
+        heap_caps_free(data);
+        return false;
+    }
+
+    /* Publish the pointer only after the whole file has been read. The font
+     * installer publishes its separate ready flag after this function. */
+    s_font_data = data;
+    s_font_size = size;
+    ESP_LOGI("freetype_psram", "TTF preloaded into PSRAM: %ld bytes", size);
+    return true;
+}
+
 FT_Error ha_freetype_init_psram(FT_Library *library)
 {
     FT_Error error = FT_New_Library(&s_ft_psram_memory, library);
@@ -84,34 +135,7 @@ FT_Error ha_freetype_new_face_psram(FT_Library library, const char *pathname,
     }
 
     if (!s_font_data) {
-        FILE *file = fopen(pathname, "rb");
-        if (!file) return FT_Err_Cannot_Open_Resource;
-
-        if (fseek(file, 0, SEEK_END) != 0) {
-            fclose(file);
-            return FT_Err_Cannot_Open_Resource;
-        }
-        long size = ftell(file);
-        if (size <= 0 || fseek(file, 0, SEEK_SET) != 0) {
-            fclose(file);
-            return FT_Err_Cannot_Open_Resource;
-        }
-
-        FT_Byte *data = heap_caps_malloc((size_t)size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        if (!data) {
-            fclose(file);
-            ESP_LOGE("freetype_psram", "No contiguous PSRAM for %ld-byte font", size);
-            return FT_Err_Out_Of_Memory;
-        }
-        size_t read_size = fread(data, 1, (size_t)size, file);
-        fclose(file);
-        if (read_size != (size_t)size) {
-            heap_caps_free(data);
-            return FT_Err_Cannot_Open_Resource;
-        }
-        s_font_data = data;
-        s_font_size = size;
-        ESP_LOGI("freetype_psram", "TTF loaded into PSRAM: %ld bytes", size);
+        if (!ha_freetype_preload_psram()) return FT_Err_Cannot_Open_Resource;
     }
 
     return FT_New_Memory_Face(library, s_font_data, s_font_size, face_index, face);

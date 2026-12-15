@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { link } from 'svelte-spa-router';
+    import { link } from '@/utils/spaNavigation';
     import SvgIcon from '@/component/Icon/SvgIcon.svelte';
 
     export let title: string;

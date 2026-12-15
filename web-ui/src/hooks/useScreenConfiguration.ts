@@ -18,6 +18,62 @@ import {
 import type { IHassRegistryTreeArea, IHassRegistryTreeDevice, IHassRegistryTreeEntity } from '@/types/haRegistry';
 import type { IHassScreenActionConfig, IHassScreenConfigFeature, THassScreenAction } from '@/types/screenConfig';
 import type { TTileFeaturePosition } from '@/constant/tileFeaturePosition';
+import type { IHassScreenConfigCard } from '@/types/screenConfig';
+import { createScreenCardDefaults } from '@/constant/screenCardDefaults';
+import { getStatisticsSuggestionTypes } from '@/utils/statisticsCapabilities';
+import type { IHassStatisticMetadata } from '@/types/statistics';
+
+export const STATISTICS_PRESETS = {
+    measurement: [
+        { id: 'measurement-24h', chart_type: 'line', period: 'hour', time_range: '1d', days_to_show: 1 },
+        { id: 'measurement-7d', chart_type: 'line', period: 'day', time_range: '7d', days_to_show: 7 },
+        { id: 'measurement-30d', chart_type: 'line', period: 'day', time_range: '30d', days_to_show: 30 },
+    ],
+    metered: [
+        { id: 'metered-7d', chart_type: 'bar', period: 'day', time_range: '7d', days_to_show: 7 },
+        { id: 'metered-30d', chart_type: 'bar', period: 'day', time_range: '30d', days_to_show: 30 },
+        { id: 'metered-1y', chart_type: 'bar', period: 'month', time_range: '1y', days_to_show: 365 },
+    ],
+} as const;
+
+export function getStatisticsEntityKind(state?: { attributes?: Record<string, unknown>; state?: string }) {
+    const stateClass = state?.attributes?.state_class;
+    const domain = state?.attributes?.device_class;
+    if (!state || !['measurement', 'total', 'total_increasing'].includes(String(stateClass))) return null;
+    if (domain === 'date' || domain === 'enum' || domain === 'timestamp') return null;
+    return stateClass === 'measurement' ? 'measurement' : 'metered';
+}
+
+function createCardId() {
+    return globalThis.crypto?.randomUUID?.() ?? `card-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+export function addStatisticsGraphToScreen(screenIndex: number, entity: IHassRegistryTreeEntity, presetId: string, kind: 'measurement' | 'metered', metadata?: IHassStatisticMetadata) {
+    const preset = STATISTICS_PRESETS[kind].find((item) => item.id === presetId);
+    if (!preset) return;
+    const state = get(haRegistryStore).statesById.get(entity.id);
+    const card: IHassScreenConfigCard = {
+        id: createCardId(),
+        type: 'statistics-graph',
+        data: {
+            full_width: true,
+            entities: [entity.id],
+            title: '',
+            chart_type: preset.chart_type,
+            period: preset.period,
+            time_range: preset.time_range,
+            days_to_show: preset.days_to_show,
+            stat_types: getStatisticsSuggestionTypes(preset.id, metadata, state),
+            unit: String(state?.attributes?.unit_of_measurement ?? ''),
+            ...(metadata?.unit_class ? { unit_class: metadata.unit_class } : {}),
+        },
+    };
+    addScreenCard(screenIndex, card);
+}
+
+export function createScreenCardDraft(type: string, entityId?: string): IHassScreenConfigCard {
+    return createScreenCardDefaults(type, getDefaultScreenEntityFullWidth(get(deviceStore).screenRotation.rotation), entityId);
+}
 
 export type TEntityPickerMode = 'badge' | 'entity';
 export type TActionSelection = THassActionSelection;

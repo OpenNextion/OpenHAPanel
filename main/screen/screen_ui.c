@@ -13,8 +13,10 @@
 #include "assets/ha_ui_assets.h"
 #include "components/badge_display.h"
 #include "components/main_view.h"
+#include "components/ha_statistics_chart.h"
 #include "components/notification.h"
 #include "components/ap_provisioning_view.h"
+#include "components/energy_date_selection_detail.h"
 #include "components/forgot_password_view.h"
 #include "components/ha_provisioning_view.h"
 #include "components/more_info_screen.h"
@@ -106,6 +108,7 @@ static bool s_config_update_pending;
 static bool s_state_handler_registered;
 static bool s_orientation_handler_registered;
 static bool s_theme_handler_registered;
+static bool s_time_sync_handler_registered;
 static uint32_t s_notification_active_mask;
 static uint32_t s_notification_dismissed_mask;
 static notification_t *s_active_notification;
@@ -137,6 +140,10 @@ static void screen_ui_theme_event_handler(void *arg,
                                           esp_event_base_t event_base,
                                           int32_t event_id,
                                           void *event_data);
+static void screen_ui_time_sync_event_handler(void *arg,
+                                              esp_event_base_t event_base,
+                                              int32_t event_id,
+                                              void *event_data);
 
 static screen_ctx_t *screen_ctx_create(void);
 static void screen_ctx_destroy(screen_ctx_t *ctx);
@@ -308,6 +315,18 @@ esp_err_t screen_ui_init(void)
         }
         s_theme_handler_registered = true;
     }
+
+    if (!s_time_sync_handler_registered) {
+        esp_err_t err = esp_event_handler_register(
+            SYS_TIME_EVENT,
+            SYS_TIME_EVENT_SYNCED,
+            screen_ui_time_sync_event_handler,
+            NULL);
+        if (err != ESP_OK) {
+            return err;
+        }
+        s_time_sync_handler_registered = true;
+    }
     return ESP_OK;
 }
 
@@ -369,6 +388,11 @@ esp_err_t screen_ui_prepare_for_rotation(void)
         lvgl_port_unlock();
         return ESP_OK;
     }
+    if (energy_date_selection_detail_prepare_for_rotation()) {
+        lv_refr_now(lv_display_get_default());
+        lvgl_port_unlock();
+        return ESP_OK;
+    }
 
     const bool home_screen_visible =
         screen_state_get_current() == SCREEN_PAGE_SPLIT_VIEW &&
@@ -404,6 +428,15 @@ esp_err_t screen_ui_complete_rotation(void)
         if (lvgl_port_lock(0)) {
             more_info_err = screen_complete_device_info_rotation();
             more_info_screen_complete_rotation();
+            lvgl_port_unlock();
+        }
+        else {
+            more_info_err = ESP_ERR_TIMEOUT;
+        }
+    }
+    if (energy_date_selection_detail_is_open()) {
+        if (lvgl_port_lock(0)) {
+            energy_date_selection_detail_complete_rotation();
             lvgl_port_unlock();
         }
         else {
@@ -647,6 +680,38 @@ static void screen_ui_theme_event_handler(void *arg,
     lvgl_port_unlock();
 }
 
+static void screen_ui_time_sync_event_handler(void *arg,
+                                              esp_event_base_t event_base,
+                                              int32_t event_id,
+                                              void *event_data)
+{
+    (void)arg;
+    (void)event_base;
+    (void)event_data;
+    if (event_id != SYS_TIME_EVENT_SYNCED) {
+        return;
+    }
+
+    /* The Energy Store can start before the asynchronous timezone query has
+     * populated the UTC offset. Re-fetch after every time-sync notification so
+     * its default local-day range cannot remain based on UTC until the user
+     * operates an Energy Date Picker. In-flight requests coalesce internally. */
+    app_ha_energy_refresh_all();
+
+    if (!lvgl_port_lock(1000)) {
+        ESP_LOGW(TAG, "Failed to acquire LVGL lock for date refresh");
+        return;
+    }
+
+    for (size_t i = 0; s_screen_ctx && i < s_screen_ctx->page_count; ++i) {
+        if (s_screen_ctx->main_views[i]) {
+            main_view_refresh_energy_date(s_screen_ctx->main_views[i]);
+        }
+    }
+
+    lvgl_port_unlock();
+}
+
 static void screen_ui_apply_theme_async(void *user_data)
 {
     (void)user_data;
@@ -678,6 +743,9 @@ static void screen_ui_apply_theme_async(void *user_data)
     }
     if (!more_info_screen_refresh_theme()) {
         ESP_LOGW(TAG, "Failed to refresh More Info screen theme");
+    }
+    if (!energy_date_selection_detail_refresh_theme()) {
+        ESP_LOGW(TAG, "Failed to refresh energy date selection detail theme");
     }
 
     /* Notification colors are captured when the component is created. Rebuild
@@ -795,6 +863,22 @@ void screen_ui_hide_device_info(void)
     screen_device_info_hide(s_screen_ctx->device_info);
 }
 
+void screen_ui_refresh_device_info_gesture_area(void)
+{
+    if (!s_screen_ctx || !s_screen_ctx->device_info_gesture_area ||
+        !lv_obj_is_valid(s_screen_ctx->device_info_gesture_area)) {
+        return;
+    }
+    if (screen_device_info_is_available() &&
+        !energy_date_selection_detail_is_open()) {
+        lv_obj_remove_flag(s_screen_ctx->device_info_gesture_area,
+                           LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_screen_ctx->device_info_gesture_area,
+                        LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
 void screen_ui_apply_orientation_layout(void)
 {
     if (!s_screen_ctx) {
@@ -910,6 +994,64 @@ size_t screen_ui_refresh_entity_all(ha_entity_store_t *store,
     more_info_screen_refresh_entity(store, entity_id);
 
     return refreshed;
+}
+
+size_t screen_ui_refresh_energy_all(ha_energy_store_t *store)
+{
+    if (!s_screen_ctx || !s_screen_ctx->main_views) {
+        return 0;
+    }
+
+    size_t refreshed = 0;
+    for (size_t i = 0; i < s_screen_ctx->page_count; i++) {
+        refreshed += main_view_refresh_energy(s_screen_ctx->main_views[i], store);
+    }
+    return refreshed;
+}
+
+size_t screen_ui_refresh_energy_collection(const char *collection_key,
+                                           ha_energy_store_t *store)
+{
+    if (!s_screen_ctx || !s_screen_ctx->main_views) return 0;
+    const char *key = collection_key ? collection_key : "";
+    size_t refreshed = 0;
+    for (size_t i = 0; i < s_screen_ctx->page_count; i++) {
+        refreshed += main_view_refresh_energy_collection(
+            s_screen_ctx->main_views[i], key, store);
+    }
+    return refreshed;
+}
+
+void screen_ui_apply_energy_period(const char *collection_key,
+                                   time_t start, time_t end)
+{
+    if (start > end || !s_screen_ctx || !s_screen_ctx->main_views) return;
+    const char *key = collection_key ? collection_key : "";
+    for (size_t i = 0; i < s_screen_ctx->page_count; i++) {
+        main_view_apply_energy_period(s_screen_ctx->main_views[i],
+                                      key, start, end);
+    }
+}
+
+void screen_ui_select_energy_period(const char *collection_key,
+                                    time_t start, time_t end)
+{
+    if (start > end) return;
+    const char *key = collection_key ? collection_key : "";
+    esp_err_t persist_err = ui_preferences_set_energy_period(key, start, end);
+    if (persist_err != ESP_OK) {
+        ESP_LOGW(TAG, "Failed to persist Energy period for collection %s: %s",
+                 key, esp_err_to_name(persist_err));
+    }
+    ha_energy_store_t *store = app_get_ha_energy_store_for_key(key);
+    if (store) {
+        esp_err_t err = ha_energy_store_set_period(store, start, end);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Failed to refresh Energy collection %s: %s",
+                     key, esp_err_to_name(err));
+        }
+    }
+    screen_ui_apply_energy_period(key, start, end);
 }
 
 void screen_ui_set_entity_store(ha_entity_store_t *store)
@@ -1563,8 +1705,10 @@ static bool screen_ui_home_data_ready(const screen_ctx_t *ctx,
         return true;
     }
 
-    const bool store_ready = store &&
-        ha_entity_store_get_status(store) == HA_ENTITY_STORE_READY;
+    /* Entity Store keeps usable snapshots while rebuilding subscribe_entities.
+     * Gate the full-screen loader on each configured entity instead of the
+     * transient global SYNCING state. New entities remain UNKNOWN and still
+     * keep the loader visible; disconnects mark cached entries STALE. */
     for (size_t i = 0; i < ctx->config->screen_count; i++) {
         const screen_view_t *view = &ctx->config->screens[i];
         for (size_t j = 0; view->badges && j < view->badge_count; j++) {
@@ -1575,7 +1719,7 @@ static bool screen_ui_home_data_ready(const screen_ctx_t *ctx,
             }
             const char *id = badge->data.entity;
             ha_entity_snapshot_t snapshot = {0};
-            if (!store_ready || ha_entity_store_get(store, id, &snapshot) != ESP_OK ||
+            if (!store || ha_entity_store_get(store, id, &snapshot) != ESP_OK ||
                 (snapshot.sync_status != HA_ENTITY_SYNC_READY &&
                  snapshot.sync_status != HA_ENTITY_SYNC_REMOVED)) {
                 return false;
@@ -1591,7 +1735,7 @@ static bool screen_ui_home_data_ready(const screen_ctx_t *ctx,
                 continue;
             }
             ha_entity_snapshot_t snapshot = {0};
-            if (!store_ready || ha_entity_store_get(store, id, &snapshot) != ESP_OK ||
+            if (!store || ha_entity_store_get(store, id, &snapshot) != ESP_OK ||
                 (snapshot.sync_status != HA_ENTITY_SYNC_READY &&
                  snapshot.sync_status != HA_ENTITY_SYNC_REMOVED)) {
                 return false;
@@ -1683,7 +1827,8 @@ static bool screen_create_device_info_gesture_area(screen_ctx_t *ctx)
                         LV_EVENT_GESTURE,
                         ctx);
 
-    if (!screen_device_info_is_available()) {
+    if (!screen_device_info_is_available() ||
+        energy_date_selection_detail_is_open()) {
         lv_obj_add_flag(ctx->device_info_gesture_area, LV_OBJ_FLAG_HIDDEN);
         ESP_LOGI(TAG, "Device information gesture disabled on AP provisioning page");
     }
@@ -2663,9 +2808,14 @@ static bool screen_view_has_badges_or_entities(const screen_view_t *view)
 
     for (size_t i = 0; view->cards && i < view->card_count; i++) {
         const screen_card_config_t *card = &view->cards[i];
-        if (card->type == SCREEN_CARD_TYPE_TILE &&
+        if (card->type == SCREEN_CARD_TYPE_STATISTICS_GRAPH ||
+            card->type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH || 
+            card->type == SCREEN_CARD_TYPE_ENERGY_SOURCES_TABLE ||
+            card->type == SCREEN_CARD_TYPE_ENERGY_DISTRIBUTION ||
+            card->type == SCREEN_CARD_TYPE_ENERGY_DATE_SELECTION ||
+            (card->type == SCREEN_CARD_TYPE_TILE &&
             card->data.tile.entity &&
-            card->data.tile.entity[0] != '\0') {
+            card->data.tile.entity[0] != '\0')) {
             return true;
         }
     }
@@ -2808,10 +2958,17 @@ static void screen_ui_language_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
     screen_ui_sync_home_loading();
+    if (ha_ui_font_refresh_fallbacks()) {
+        /* Existing labels keep pointers to the mutable bitmap font wrappers,
+         * so invalidating the active screen is sufficient after attaching the
+         * newly installed TTF fallback. */
+        lv_obj_invalidate(lv_screen_active());
+    }
     const uint32_t revision = i18n_get_revision();
     if (revision != s_rendered_language_revision && s_screen_ctx) {
         s_rendered_language_revision = revision;
         ui_i18n_refresh_labels();
+        energy_date_selection_detail_refresh_language();
         ha_entity_store_t *store = app_get_ha_entity_store();
         for (size_t i = 0; s_screen_ctx->main_views && i < s_screen_ctx->page_count; ++i)
             main_view_refresh_language(s_screen_ctx->main_views[i], store);

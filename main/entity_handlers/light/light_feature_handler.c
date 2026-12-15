@@ -5,6 +5,7 @@
 
 #include "app.h"
 #include "assets/mdi_symbol_def.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "common/ha_control_select_menu/ha_control_select_menu.h"
 #include "common/ha_control_slider/ha_control_slider.h"
 #include "common/ha_control_toggle/ha_control_toggle.h"
@@ -303,6 +304,77 @@ static void light_favorite_changed(size_t index,
     light_send_preset_color(instance->entity_id, color);
 }
 
+typedef enum {
+    LIGHT_TOGGLE_CONTROL_TOGGLE = 0,
+    LIGHT_TOGGLE_CONTROL_BUTTONS = 1,
+} light_toggle_control_t;
+
+static light_toggle_control_t light_toggle_control_type(lv_obj_t *host)
+{
+    return (light_toggle_control_t)(uintptr_t)lv_obj_get_user_data(host);
+}
+
+static void light_toggle_set_control_type(lv_obj_t *host,
+                                          light_toggle_control_t type)
+{
+    lv_obj_set_user_data(host, (void *)(uintptr_t)type);
+}
+
+static bool light_toggle_uses_buttons(ha_entity_store_t *store,
+                                      const char *entity_id,
+                                      const ha_entity_snapshot_t *snapshot)
+{
+    if (!snapshot) {
+        return false;
+    }
+    bool assumed_state = false;
+    if (store && entity_id) {
+        ha_entity_store_get_attr_bool(store, entity_id, "assumed_state",
+                                      &assumed_state);
+    }
+    return assumed_state || strcmp(snapshot->state, "unknown") == 0;
+}
+
+static void light_delete_control(entity_feature_instance_t *instance)
+{
+    if (instance->control) {
+        lv_obj_delete(instance->control);
+        instance->control = NULL;
+    }
+}
+
+static esp_err_t light_create_toggle(entity_feature_instance_t *instance)
+{
+    instance->control = ha_control_toggle_create(instance->host);
+    if (!instance->control) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_control_toggle_set_interactive(instance->control, false);
+    ha_control_toggle_set_change_cb(instance->control, toggle_changed,
+                                    instance);
+    ha_control_toggle_set_icon_text(instance->control,
+                                    MDI_SYMBOL_LIGHTBULB_OFF);
+    return ESP_OK;
+}
+
+static esp_err_t light_create_buttons(entity_feature_instance_t *instance)
+{
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_LIGHTBULB_ON,
+        .off_symbol = MDI_SYMBOL_LIGHTBULB_OFF,
+        .on_active_color = LIGHT_TOGGLE_AMBER,
+        .feature_mode = true,
+    };
+    instance->control = ha_control_button_group_create(instance->host, &config);
+    if (!instance->control) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_control_button_group_set_disabled(instance->control, true);
+    ha_control_button_group_set_change_cb(instance->control, toggle_changed,
+                                          instance);
+    return ESP_OK;
+}
+
 static esp_err_t light_feature_create(entity_feature_instance_t *instance)
 {
     if (!instance || !instance->host || !instance->entity_id ||
@@ -315,6 +387,7 @@ static esp_err_t light_feature_create(entity_feature_instance_t *instance)
         if (!instance->control) {
             return ESP_ERR_NO_MEM;
         }
+        ha_control_slider_set_min_fill_width(instance->control, 16);
         ha_control_slider_set_disabled(instance->control, true);
         ha_control_slider_set_change_cb(instance->control, brightness_changed,
                                         instance);
@@ -353,16 +426,9 @@ static esp_err_t light_feature_create(entity_feature_instance_t *instance)
                                           light_favorite_changed, instance);
         return ESP_OK;
     case SCREEN_FEATURE_TOGGLE:
-        instance->control = ha_control_toggle_create(instance->host);
-        if (!instance->control) {
-            return ESP_ERR_NO_MEM;
-        }
-        ha_control_toggle_set_interactive(instance->control, false);
-        ha_control_toggle_set_change_cb(instance->control, toggle_changed,
-                                        instance);
-        ha_control_toggle_set_icon_text(instance->control,
-                                        MDI_SYMBOL_LIGHTBULB_OFF);
-        return ESP_OK;
+        light_toggle_set_control_type(instance->host,
+                                      LIGHT_TOGGLE_CONTROL_TOGGLE);
+        return light_create_toggle(instance);
     default:
         return ESP_ERR_INVALID_ARG;
     }
@@ -449,6 +515,43 @@ static void update_toggle(entity_feature_instance_t *instance,
     const lv_color_t accent = store
         ? light_entity_toggle_color(store, instance->entity_id)
         : lv_color_hex(LIGHT_TOGGLE_AMBER);
+
+    const bool use_buttons = light_toggle_uses_buttons(store,
+                                                       instance->entity_id,
+                                                       snapshot);
+    const light_toggle_control_t current =
+        light_toggle_control_type(instance->host);
+    if (use_buttons && current != LIGHT_TOGGLE_CONTROL_BUTTONS) {
+        light_delete_control(instance);
+        if (light_create_buttons(instance) != ESP_OK) {
+            return;
+        }
+        light_toggle_set_control_type(instance->host,
+                                      LIGHT_TOGGLE_CONTROL_BUTTONS);
+    } else if (!use_buttons && current != LIGHT_TOGGLE_CONTROL_TOGGLE) {
+        light_delete_control(instance);
+        if (light_create_toggle(instance) != ESP_OK) {
+            return;
+        }
+        light_toggle_set_control_type(instance->host,
+                                      LIGHT_TOGGLE_CONTROL_TOGGLE);
+    }
+
+    if (!instance->control) {
+        return;
+    }
+    if (use_buttons) {
+        const bool state_unknown = snapshot &&
+                                   strcmp(snapshot->state, "unknown") == 0;
+        ha_control_button_group_set_active_color(instance->control, accent);
+        ha_control_button_group_set_state(instance->control,
+                                          !state_unknown, on);
+        ha_control_button_group_set_disabled(
+            instance->control,
+            entity_handler_snapshot_is_service_unavailable(snapshot));
+        return;
+    }
+
     /* Colored lights keep their color on the knob while unavailable. */
     const lv_color_t off_knob =
         (!available && store &&
@@ -603,7 +706,12 @@ static void light_feature_apply_theme(entity_feature_instance_t *instance)
     }
     switch (instance->config->type) {
     case SCREEN_FEATURE_TOGGLE:
-        ha_control_toggle_refresh_theme(instance->control);
+        if (light_toggle_control_type(instance->host) ==
+            LIGHT_TOGGLE_CONTROL_BUTTONS) {
+            ha_control_button_group_refresh_theme(instance->control);
+        } else {
+            ha_control_toggle_refresh_theme(instance->control);
+        }
         break;
     case SCREEN_FEATURE_LIGHT_BRIGHTNESS:
     case SCREEN_FEATURE_LIGHT_COLOR_TEMP:

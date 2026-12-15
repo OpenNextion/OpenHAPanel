@@ -1,0 +1,60 @@
+.preview-surface {
+    display: flex;
+    width: 100%;
+    min-height: 7.75rem;
+    padding: 1.75rem 0.75rem;
+    align-items: center;
+    justify-content: center;
+    border-radius: 0.75rem;
+    background: var(--entity-preview-bg);
+}
+.preview-surface.inline-preview {
+    align-items: stretch;
+}
+.preview-surface.entity-preview {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 0.75rem;
+}
+.preview-surface.entity-preview :global(.hass-entity-row) {
+    width: 100%;
+    max-width: 100%;
+    margin-inline: 0;
+}
+.preview-surface.entity-preview.full-width-preview :global(.hass-entity-row),
+.preview-surface.entity-preview.full-width-preview .unavailable-preview {
+    grid-column: 1 / -1;
+}
+@media (min-width: 43.8125rem) {
+    .preview-surface.entity-preview {
+        min-height: 0;
+    }
+}
+.preview-surface.badge-preview {
+    min-height: 5.25rem;
+    padding-block: 1.6875rem;
+}
+.preview-surface :global(.hass-entity-row.badge) {
+    min-height: 1.875rem;
+    padding: 0.1875rem 0.5rem;
+    border-radius: 1rem;
+}
+.preview-surface :global(.badge-value) {
+    font-size: 0.875rem;
+}
+.unavailable-preview {
+    display: inline-flex;
+    min-height: 1.875rem;
+    padding: 0.1875rem 0.5rem;
+    align-items: center;
+    gap: 0.25rem;
+    border-radius: 1rem;
+    background: #333;
+    color: #f2f2f7;
+    font-size: 0.875rem;
+}
+.unavailable-preview :global(.sf-icon) {
+    color: #8e8e93;
+    font-size: 1.125rem;
+}

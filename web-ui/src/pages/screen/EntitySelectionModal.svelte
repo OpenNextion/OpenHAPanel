@@ -1,9 +1,13 @@
 <script lang="ts">
     import { _ } from 'svelte-i18n';
     import HassEntityRow from '@/component/HassEntityRow/HassEntityRow.svelte';
+    import StatisticsGraphCard from '@/component/StatisticsGraph/StatisticsGraphCard.svelte';
     import SvgIcon from '@/component/Icon/SvgIcon.svelte';
     import Modal from '@/component/Modal/Modal.svelte';
-    import { addEntityToScreen, getDefaultScreenEntityFullWidth, searchScreenEntities, type TEntityPickerMode } from '@/hooks/useScreenConfiguration';
+    import ModalTabs from '@/component/Modal/ModalTabs.svelte';
+    import SearchInput from '@/component/Input/SearchInput.svelte';
+    import CardCatalog from './CardCatalog.svelte';
+    import { addEntityToScreen, addStatisticsGraphToScreen, getDefaultScreenEntityFullWidth, getStatisticsEntityKind, searchScreenEntities, STATISTICS_PRESETS, type TEntityPickerMode } from '@/hooks/useScreenConfiguration';
     import { getHassEntityPresentation } from '@/hooks/useHassEntity';
     import { getTileFeatureSuggestions } from '@/constant/tileFeatureRules';
     import type { IHassScreenConfigFeature } from '@/types/screenConfig';
@@ -13,15 +17,22 @@
     import { isHomeAssistantAvailable } from '@/hooks/useHomeAssistant.svelte';
     import type { IHassRegistryTreeArea, IHassRegistryTreeDevice, IHassRegistryTreeDomain, IHassRegistryTreeEntity } from '@/types/haRegistry';
     import { homeAssistantWebSocket } from '@/wsForHA';
+    import { getHassStatisticMetadata } from '@/services/hassStatistics';
+    import type { IHassStatisticMetadata } from '@/types/statistics';
+    import { getStatisticsSuggestionTypes } from '@/utils/statisticsCapabilities';
 
     interface Props {
         visible: boolean;
         mode: TEntityPickerMode;
         screenIndex: number | null;
         onclose: () => void;
+        oncreate: (type: string, entityId?: string) => void;
     }
-    let { visible, mode, screenIndex, onclose }: Props = $props();
+    let { visible, mode, screenIndex, onclose, oncreate }: Props = $props();
     let query = $state('');
+    let addTab = $state<'entity' | 'card'>('entity');
+    const dialogTitle = $derived($_(mode === 'badge' ? 'page.screen.addBadgeTitle' : addTab === 'card' ? 'page.screen.cardPickerTitle' : 'page.screen.entityPickerTitle'));
+    let statisticMetadata = $state<Map<string, IHassStatisticMetadata>>(new Map());
     let selectedEntity = $state<IHassRegistryTreeEntity | null>(null);
     let wasVisible = false;
     const results = $derived.by(() => {
@@ -32,11 +43,17 @@
     const selectedEntitySupported = $derived(selectedEntityPresentation?.supported ?? false);
     const selectedEntitySuggestions = $derived(selectedEntity ? getTileFeatureSuggestions(selectedEntity.id, $haRegistryStore.statesById.get(selectedEntity.id)) : []);
     const defaultEntityFullWidth = $derived(getDefaultScreenEntityFullWidth($deviceStore.screenRotation.rotation));
-
+    const statisticsKind = $derived(selectedEntity?.id.startsWith('sensor.') ? getStatisticsEntityKind($haRegistryStore.statesById.get(selectedEntity.id)) : null);
+    const statisticsPresets = $derived(statisticsKind ? STATISTICS_PRESETS[statisticsKind] : []);
     $effect(() => {
         if (visible && !wasVisible) {
             query = '';
             selectedEntity = null;
+            addTab = 'entity';
+            statisticMetadata = new Map();
+            if (homeAssistantWebSocket.isAuthenticated()) {
+                void getHassStatisticMetadata().then((metadata: IHassStatisticMetadata[]) => { statisticMetadata = new Map(metadata.map((item) => [item.statistic_id, item])); }).catch(() => { statisticMetadata = new Map(); });
+            }
             if (
                 isHomeAssistantAvailable($homeAssistantStore.connectionInfo) &&
                 ($haRegistryStore.states.length === 0 || Boolean($haRegistryStore.error))
@@ -57,6 +74,17 @@
     function selectEntity(entity: IHassRegistryTreeEntity) {
         selectedEntity = entity;
     }
+
+    function addStatistic(presetId: string) {
+        if (screenIndex === null || !selectedEntity || !statisticsKind) return;
+        addStatisticsGraphToScreen(screenIndex, selectedEntity, presetId, statisticsKind, statisticMetadata.get(selectedEntity.id));
+        onclose();
+    }
+
+    function selectCard(type: string, entityId?: string) {
+        oncreate(type, entityId);
+    }
+
 </script>
 
 {#snippet entityRow(entity: IHassRegistryTreeEntity, searchResult = false, depth = 0)}
@@ -105,20 +133,21 @@
 
 <Modal modalVisible={visible} footer={false} mobileSheet={true} setVisible={(nextVisible) => !nextVisible && onclose()}>
     {#snippet customSnippet()}
-        <div class="entity-picker" role="dialog" aria-modal="true" aria-label={$_('page.screen.entityPickerTitle')}>
-            <header>
+        <div class="entity-picker" role="dialog" aria-modal="true" aria-label={dialogTitle}>
+            <header class:with-tabs={mode === 'entity'}>
                 <button type="button" aria-label={$_('common.close')} onclick={onclose}><SvgIcon name="mdi:close" /></button><span
-                    >{$_(mode === 'badge' ? 'page.screen.addBadgeTitle' : 'page.screen.entityPickerTitle')}</span
+                    >{dialogTitle}</span
                 >
             </header>
+            {#if mode === 'entity'}
+                <ModalTabs placement="full-row" value={addTab} ariaLabel={$_('page.screen.addMode')} options={[{ value: 'entity', label: $_('page.screen.byEntity') }, { value: 'card', label: $_('page.screen.byCard') }]} onchange={(value) => { addTab = value as 'entity' | 'card'; if (value === 'card') selectedEntity = null; }} />
+            {/if}
+            {#if mode === 'entity' && addTab === 'card'}
+                <CardCatalog onselect={selectCard} />
+            {:else}
             <div class:mobile-preview={selectedEntity !== null} class="entity-picker-body">
                 <aside>
-                    <label class="entity-search"
-                        ><SvgIcon name="mdi:magnify" /><input bind:value={query} aria-label={$_('page.screen.searchEntity')} placeholder={$_('page.screen.searchEntity')} oninput={() => (selectedEntity = null)} />
-                        {#if query}<button type="button" aria-label={$_('common.clear')} title={$_('common.clear')} onclick={() => (query = '')}
-                                ><SvgIcon name="mdi:close" /></button
-                            >{/if}
-                    </label>
+                    <div class="entity-search"><SearchInput bind:value={query} placeholder={$_('page.screen.searchEntity')} oninput={() => (selectedEntity = null)} /></div>
                     <div class="entity-tree">
                         {#if $haRegistryStore.loading}<div class="entity-tree-status">
                                 <span class="spinner-border spinner-border-sm"></span>{$_('page.screen.loadingEntities')}
@@ -214,8 +243,8 @@
                         class="preview-surface"
                     >
                         {#if selectedEntity && selectedEntitySupported}
-                            {#if mode === 'entity' && selectedEntitySuggestions.length > 0}
-                                <div class:single-suggestion={selectedEntitySuggestions.length === 1} class="tile-suggestions">
+                            {#if mode === 'entity'}
+                                <div class="tile-suggestions">
                                     {#each selectedEntitySuggestions as suggestion (suggestion.id)}
                                         <div class="tile-suggestion">
                                             <span class="tile-suggestion-title">Tile{suggestion.labelKey ? ` - ${$_(suggestion.labelKey)}` : ''}</span>
@@ -229,9 +258,17 @@
                                             />
                                         </div>
                                     {/each}
+                                    {#each statisticsPresets as preset (preset.id)}
+                                        {@const entityState = $haRegistryStore.statesById.get(selectedEntity.id)}
+                                        {@const previewMetadata = statisticMetadata.get(selectedEntity.id)}
+                                        <button class="statistics-suggestion" type="button" aria-label={`${$_('page.screen.statisticsGraph')} · ${$_(`page.screen.statisticsPreset.${preset.id}`)}`} onclick={() => addStatistic(preset.id)}>
+                                            <span class="tile-suggestion-title">{$_('page.screen.statisticsGraph')} · {$_(`page.screen.statisticsPreset.${preset.id}`)}</span>
+                                            <StatisticsGraphCard compact card={{ type: 'statistics-graph', data: { entities: [selectedEntity.id], chart_type: preset.chart_type, period: preset.period, time_range: preset.time_range, stat_types: getStatisticsSuggestionTypes(preset.id, previewMetadata, entityState), unit: String(entityState?.attributes?.unit_of_measurement ?? ''), unit_class: previewMetadata?.unit_class ?? undefined } }} />
+                                        </button>
+                                    {/each}
                                 </div>
                             {:else}
-                                <div class:single-tile-preview={mode === 'entity'} class="entity-detail-preview">
+                                <div class="entity-detail-preview">
                                     <HassEntityRow variant={mode} entityId={selectedEntity.id} onclick={() => addSelected()} />
                                 </div>
                             {/if}
@@ -241,11 +278,19 @@
                     </div>
                 </div>
             </div>
+            {/if}
         </div>
     {/snippet}
 </Modal>
 
 <style lang="scss">
+    header.with-tabs { border-bottom:0; }
+    .statistics-suggestion { display:flex; min-height:10rem; padding:0.75rem; flex-direction:column; gap:0.4rem; border:1px solid var(--picker-border); border-radius:0.75rem; background:var(--selected-preview-bg); color:var(--picker-text); text-align:left; cursor:pointer; }
+    .statistics-suggestion:hover { border-color:var(--primary-button-bg); }
+    .statistics-suggestion :global(.statistics-card.no-data),
+    .statistics-suggestion :global(.statistics-card.loading-statistics) { min-height:0; }
+    .statistics-suggestion :global(.statistics-empty.statistics-no-data),
+    .statistics-suggestion :global(.statistics-empty.statistics-loading) { display:flex; height:5rem; min-height:5rem; align-items:center; justify-content:center; text-align:center; }
     .entity-picker {
         --entity-selection-bg: var(--body-inner-level-2);
         --selected-preview-bg: rgba(250, 250, 250, 1);
@@ -323,49 +368,7 @@
         padding-top: 1.125rem;
         flex-direction: column;
     }
-    .entity-search {
-        display: flex;
-        min-width: 0;
-        min-height: 3rem;
-        margin: 0 0.75rem 0.75rem;
-        padding: 0 0.75rem;
-        flex: 0 0 auto;
-        align-items: center;
-        gap: 0.625rem;
-        border: 0.0625rem solid var(--picker-border);
-        border-radius: 0.625rem;
-        font-size: var(--picker-body-size);
-    }
-    .entity-search:focus-within {
-        border-color: var(--primary-button-bg);
-    }
-    .entity-search > :global(.sf-icon) {
-        flex: 0 0 auto;
-        font-size: 1.5rem;
-    }
-    input {
-        min-width: 0;
-        width: 100%;
-        padding: 0;
-        flex: 1;
-        border: 0;
-        outline: 0;
-        background: transparent;
-        color: inherit;
-        font: inherit;
-    }
-    input::placeholder {
-        color: var(--picker-muted);
-    }
-    .entity-search button {
-        display: inline-flex;
-        padding: 0;
-        flex: 0 0 auto;
-        border: 0;
-        background: transparent;
-        color: var(--picker-muted);
-        font-size: 1.25rem;
-    }
+    .entity-search { min-width:0; margin:0 0.75rem 0.75rem; flex:0 0 auto; }
     .entity-tree {
         min-height: 0;
         flex: 1 1 auto;
@@ -539,9 +542,6 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 0.75rem;
     }
-    .tile-suggestions.single-suggestion {
-        grid-template-columns: minmax(0, 1fr);
-    }
     .tile-suggestion {
         display: flex;
         min-width: 0;
@@ -583,14 +583,6 @@
         min-width: 0;
         justify-content: center;
     }
-    .entity-detail-preview.single-tile-preview {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-    .entity-detail-preview.single-tile-preview :global(.hass-entity-row) {
-        width: 100%;
-        margin-inline: 0;
-    }
     .mobile-selected-title,
     .mobile-selected-entity,
     .mobile-suggestions-title {
@@ -613,14 +605,20 @@
             grid-template-columns: minmax(0, 7fr) minmax(0, 13fr);
         }
     }
+    @media (min-width: 43.8125rem) {
+        .entity-picker-body {
+            grid-template-rows: minmax(0, 1fr);
+            overflow: hidden;
+        }
+        aside {
+            overflow: hidden;
+        }
+        .entity-picker-detail {
+            overflow-x: hidden;
+            overscroll-behavior: contain;
+        }
+    }
     @media (max-width: 43.75rem) {
-        .entity-detail-preview.single-tile-preview {
-            grid-template-columns: minmax(0, 1fr);
-        }
-        .entity-detail-preview.single-tile-preview :global(.hass-entity-row) {
-            width: min(100%, 17.5rem);
-            margin-inline: auto;
-        }
         .tile-suggestions {
             grid-template-columns: minmax(0, 1fr);
         }

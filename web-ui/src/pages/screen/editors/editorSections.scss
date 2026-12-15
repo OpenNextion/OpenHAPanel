@@ -1,0 +1,40 @@
+.entity-config-disabled { opacity:0.45; }
+.entity-config-section {
+    margin-top: 1.25rem;
+    border: 0.0625rem solid var(--bs-border-color);
+    border-radius: 0.625rem;
+}
+.entity-config-section > summary {
+    display: grid;
+    min-height: 3.375rem;
+    padding: 0.75rem;
+    align-items: center;
+    grid-template-columns: auto 1fr auto;
+    gap: 0.625rem;
+    cursor: pointer;
+    list-style: none;
+    font-size: 1rem;
+}
+.entity-config-section > summary::-webkit-details-marker {
+    display: none;
+}
+.section-leading-icon,
+.section-chevron {
+    display: inline-flex;
+    font-size: 1.25rem;
+}
+.section-leading-icon {
+    color: var(--bs-secondary-color);
+}
+.section-chevron {
+    font-size: 0.875rem;
+}
+.section-chevron :global(.sf-icon) {
+    transition: transform 0.15s ease;
+    transform: rotate(90deg);
+}
+.entity-config-section[open] .section-chevron :global(.sf-icon) {
+    transform: rotate(-90deg);
+}
+
+@media (max-width:43.75rem) { .entity-config-section { min-width:0; } }

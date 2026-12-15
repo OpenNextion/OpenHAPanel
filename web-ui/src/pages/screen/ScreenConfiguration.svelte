@@ -8,22 +8,26 @@
     import ScreenDialogs from './ScreenDialogs.svelte';
     import EntitySettingsModal from './EntitySettingsModal.svelte';
     import EntitySelectionModal from './EntitySelectionModal.svelte';
-    import type { TEntityPickerMode } from '@/hooks/useScreenConfiguration';
+    import { createScreenCardDraft, type TEntityPickerMode } from '@/hooks/useScreenConfiguration';
     import { EMessageType, sendMessage } from '@/stores/message';
     import {
         MAX_SCREEN_BADGE_COUNT,
+        addScreenCard,
         removeScreenConfig,
         screenConfigStore,
+        setScreenConfigs,
         updateScreenConfigs,
         updateScreenTitle,
     } from '@/stores/screenConfig';
-    import type { IHassScreenConfigBadge, IHassScreenConfigCard, IHassScreenConfigItem } from '@/types/screenConfig';
+    import type { IHassScreenConfigBadge, IHassScreenConfigCard, IHassScreenConfigItem, THassScreenConfigProtocolItem } from '@/types/screenConfig';
+    import { toScreenConfigProtocol } from '@/utils/screenConfigProtocol';
     import { EWsMethods } from '@/types/websocket';
     import sendForReply from '@/ws/sendForReply';
     import { REG_EXP_CHINESE_CHARACTERS } from '@/constant/regRex';
     import { deviceStore } from '@/stores/device';
     import { homeAssistantStore } from '@/stores/homeassistant';
     import { finialOffset, timerStore } from '@/stores/timer';
+    import { push } from '@/utils/spaNavigation';
 
     let editing = $state(false);
     let saving = $state(false);
@@ -34,6 +38,7 @@
     let settingsMode = $state<TEntityPickerMode>('entity');
     let selectedEntityScreenIndex = $state<number | null>(null);
     let selectedEntityId = $state('');
+    let newCardDraft = $state<IHassScreenConfigCard | null>(null);
     let screenSettingsVisible = $state(false);
     let editingScreenIndex = $state<number | null>(null);
     let screenTitleCache = $state('');
@@ -98,13 +103,32 @@
     }
 
     function openEntitySettings(mode: TEntityPickerMode, screenIndex: number, entityId: string) {
+        newCardDraft = null;
         settingsMode = mode;
         selectedEntityScreenIndex = screenIndex;
         selectedEntityId = entityId;
         entitySettingsVisible = true;
     }
 
+    function openCardDraft(type: string, entityId?: string) {
+        if (activeScreenIndex === null) return;
+        selectedEntityScreenIndex = activeScreenIndex;
+        selectedEntityId = '';
+        settingsMode = 'entity';
+        newCardDraft = createScreenCardDraft(type, entityId);
+        closeEntityPicker();
+        entitySettingsVisible = true;
+    }
+
+    function commitCardDraft(card: IHassScreenConfigCard) {
+        if (!newCardDraft || selectedEntityScreenIndex === null) return;
+        if (!$screenConfigStore.screens.some((screen) => screen.index === selectedEntityScreenIndex)) return;
+        addScreenCard(selectedEntityScreenIndex, card);
+        closeEntitySettings();
+    }
+
     function closeEntitySettings() {
+        newCardDraft = null;
         entitySettingsVisible = false;
         selectedEntityScreenIndex = null;
         selectedEntityId = '';
@@ -186,13 +210,13 @@
         if (saving) return;
         saving = true;
         try {
-            const screens: IHassScreenConfigItem[] = $screenConfigStore.screens.map((screen) => ({ ...screen, columns: isLandscape ? 2 : 1 }));
-            const response = await sendForReply<{ screens: IHassScreenConfigItem[] }, { screens: IHassScreenConfigItem[] }>({
+            const screens = toScreenConfigProtocol($screenConfigStore.screens.map((screen) => ({ ...screen, columns: isLandscape ? 2 : 1 })));
+            const response = await sendForReply<{ screens: THassScreenConfigProtocolItem[] }, { screens: THassScreenConfigProtocolItem[] }>({
                 method: EWsMethods.SET_SCREEN_SETTING,
                 data: { screens },
             });
             if (response.error === 0) {
-                if (Array.isArray(response.data?.screens)) updateScreenConfigs(response.data.screens);
+                if (Array.isArray(response.data?.screens)) setScreenConfigs(response.data.screens);
                 editing = false;
                 editingSnapshot = null;
                 sendMessage(EMessageType.SUCCESS, $_('TIPS.SAVED'));
@@ -226,7 +250,7 @@
         allowNextNavigation = true;
         const targetHash = pendingNavigationHash;
         pendingNavigationHash = '';
-        if (targetHash) window.location.hash = targetHash;
+        if (targetHash) void push(targetHash);
     }
 
     onMount(() => {
@@ -310,6 +334,8 @@
     mode={settingsMode}
     screenIndex={selectedEntityScreenIndex}
     entityId={selectedEntityId}
+    initialCard={newCardDraft}
+    oncreate={commitCardDraft}
     onclose={closeEntitySettings}
 />
 
@@ -332,4 +358,4 @@
     onSaveScreenSettings={saveScreenSettings}
 />
 
-<EntitySelectionModal visible={entityModalVisible} mode={pickerMode} screenIndex={activeScreenIndex} onclose={closeEntityPicker} />
+<EntitySelectionModal visible={entityModalVisible} mode={pickerMode} screenIndex={activeScreenIndex} onclose={closeEntityPicker} oncreate={openCardDraft} />

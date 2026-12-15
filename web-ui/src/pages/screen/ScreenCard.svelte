@@ -30,7 +30,7 @@
         onAddBadge: () => void;
         onAddEntity: () => void;
         onBadgeSettings: (entityId: string) => void;
-        onEntitySettings: (entityId: string) => void;
+        onEntitySettings: (cardId: string) => void;
         onReorderBadges: (badges: IHassScreenConfigBadge[]) => void;
         onReorderCards: (cards: IHassScreenConfigCard[]) => void;
     } = $props();

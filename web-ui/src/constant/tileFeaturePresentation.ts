@@ -4,7 +4,7 @@ import type { THassTileFeatureType } from './tileFeatureRules';
 
 type Attributes = NonNullable<IHassStateEntry['attributes']>;
 type Option = { value: string; label: string; icon?: string };
-type Favorite = { id: string; label: string; color?: string; position?: number };
+type Favorite = { id: string; label: string; color?: string; isLight?: boolean; position?: number };
 type Action = { id: string; label: string; icon: string; disabled?: boolean };
 
 function numeric(value: unknown): number | undefined {
@@ -240,6 +240,15 @@ function rgbHex(rgb: RgbColor): string {
     return `#${rgb.map((channel) => Math.round(clamp(channel, 0, 255)).toString(16).padStart(2, '0')).join('')}`;
 }
 
+function rgbLuminosity(rgb: RgbColor): number {
+    // WCAG relative luminance, matching HA's favorite-color brightness check.
+    const [r, g, b] = rgb.map((channel) => {
+        const value = clamp(channel, 0, 255) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
 function rgbChannels(value: unknown, count: number): number[] | undefined {
     if (!Array.isArray(value) || value.length !== count) return undefined;
     const channels = value.map(numeric);
@@ -333,7 +342,7 @@ export function getHassLightFavorites(saved: readonly unknown[] | undefined, sta
         const rgb = favoriteRgb(entry, state);
         if (!rgb) return [];
         const color = rgbHex(rgb);
-        return [{ id: String(index), label: color, color }];
+        return [{ id: String(index), label: color, color, isLight: rgbLuminosity(rgb) > 0.8 }];
     });
 }
 

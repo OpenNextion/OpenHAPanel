@@ -1,13 +1,14 @@
-# Keep UI assets (including OTA state artwork and status icons) under assets/ so a normal
-# CMake reconfigure discovers them.
+# Keep generated UI fonts, OTA state artwork and status icons under assets/ so
+# a normal CMake reconfigure discovers them.
 file(GLOB_RECURSE HA_UI_ASSET_SRCS
         RELATIVE "${CMAKE_CURRENT_LIST_DIR}"
         "${CMAKE_CURRENT_LIST_DIR}/assets/*.c"
         "${CMAKE_CURRENT_LIST_DIR}/assets/images/*.c"
 )
 
-# UI widgets, including screen_indicator.c and transient components such as
-# toast.c, are discovered when CMake configures the main component.
+# UI widgets, including Energy cards, screen_indicator.c and transient
+# components such as toast.c, are discovered when CMake configures the main
+# component.
 file(GLOB_RECURSE HA_UI_WIDGET_SRCS
         RELATIVE "${CMAKE_CURRENT_LIST_DIR}"
         "${CMAKE_CURRENT_LIST_DIR}/screen/components/*.c"

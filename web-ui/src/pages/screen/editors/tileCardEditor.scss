@@ -1,0 +1,35 @@
+.configured-entity {
+    position: relative;
+    display: flex;
+    margin-bottom: 1.25rem;
+    flex-direction: column;
+    gap: 0.625rem;
+}
+.configured-entity > span {
+    font-size: 0.875rem;
+}
+.configured-entity :global(.entity-search-dropdown .entity-search-trigger) {
+    grid-template-columns: 1.25rem minmax(0, 1fr) 0.75rem;
+}
+.layout-settings {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+.layout-setting-copy {
+    min-width: 0;
+}
+.layout-setting-copy > strong {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-size: 1rem;
+    font-weight: 500;
+}
+.layout-setting-copy > p {
+    margin: 0;
+    color: var(--bs-secondary-color);
+    font-size: 0.75rem;
+    line-height: 1.125rem;
+}
+@media (max-width:43.75rem) { .configured-entity { min-width:0; } }

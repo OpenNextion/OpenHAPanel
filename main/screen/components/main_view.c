@@ -13,14 +13,22 @@
 #include "esp_log.h"
 #include "ha_entity_store.h"
 #include "ha_badge.h"
+#include "ha_energy_distribution_card.h"
+#include "ha_energy_sources_table.h"
+#include "ha_energy_usage_graph_card.h"
+#include "ha_energy_date_selection_card.h"
 #include "ha_tile_card.h"
+#include "energy_date_selection_detail.h"
+#include "ha_statistics_graph_card.h"
 #include "more_info_screen.h"
+#include "screen_ui.h"
 
 static const char *TAG = "main_view";
 
 #define MAIN_VIEW_CARD_GAP 8
 #define MAIN_VIEW_CARD_HEIGHT 68
 #define MAIN_VIEW_CARD_SIDE_PADDING 20
+#define MAIN_VIEW_CARD_BOTTOM_PADDING 24
 
 typedef struct {
     main_view_t *owner;
@@ -31,6 +39,8 @@ typedef struct {
     lv_obj_t *badge_pill;
     const char *badge_name;
     lv_obj_t *tile_card;
+    lv_obj_t *energy_card;
+    const char *collection_key;
     ha_entity_handle_t *entity_handle;
     bool icon_clickable;
     bool body_clickable;
@@ -42,6 +52,12 @@ typedef struct {
     entity_feature_instance_t *feature_instances;
 } main_view_entity_ref_t;
 
+typedef struct {
+    lv_obj_t *card;
+    screen_card_type_t type;
+    const char *collection_key;
+} main_view_energy_ref_t;
+
 struct main_view {
     lv_obj_t *container;
     lv_obj_t *cards_container;
@@ -51,13 +67,40 @@ struct main_view {
     size_t badge_count;
     main_view_entity_ref_t *entities;
     size_t entity_count;
+    main_view_energy_ref_t *energy_cards;
+    size_t energy_card_count;
     int32_t cards_content_width;
-    size_t cards_layout_rows;
+    int32_t cards_layout_height;
     const screen_view_t *pending_view;
+    const screen_view_t *view;
     size_t next_card_index;
     bool suppress_actions_for_press;
     bool clamping_scroll;
+    bool applying_card_layout;
 };
+
+static void main_view_energy_update(main_view_energy_ref_t *ref,
+                                    ha_energy_store_t *store);
+
+static void main_view_register_energy_card(main_view_t *main_view,
+                                           lv_obj_t *card,
+                                           screen_card_type_t type,
+                                           const char *collection_key)
+{
+    if (!main_view || !card || !main_view->view ||
+        main_view->energy_card_count >= main_view->view->card_count) {
+        return;
+    }
+    main_view_energy_ref_t *ref =
+        &main_view->energy_cards[main_view->energy_card_count++];
+    ref->card = card;
+    ref->type = type;
+    ref->collection_key = collection_key && collection_key[0]
+                              ? collection_key
+                              : "";
+    main_view_energy_update(ref,
+        app_get_ha_energy_store_for_key(ref->collection_key));
+}
 
 static void main_view_apply_container_style(lv_obj_t *container);
 static void main_view_scroll_cb(lv_event_t *event);
@@ -70,6 +113,7 @@ static void main_view_prepare_cards(main_view_t *main_view, const screen_view_t 
 static void main_view_finish_cards(main_view_t *main_view);
 static void main_view_apply_card_layout(main_view_t *main_view);
 static void main_view_cards_size_changed_cb(lv_event_t *event);
+static void main_view_statistics_size_changed_cb(lv_event_t *event);
 static const char *main_view_card_name(const screen_card_config_t *card);
 static bool main_view_action_is_enabled(bool has_action,
                                         const screen_action_t *action);
@@ -96,6 +140,12 @@ static void main_view_badge_body_click_cb(lv_obj_t *badge_pill, void *user_data)
 static void main_view_tile_body_click_cb(lv_obj_t *tile_card, void *user_data);
 static void main_view_badge_body_hold_cb(lv_obj_t *badge_pill, void *user_data);
 static void main_view_tile_body_hold_cb(lv_obj_t *tile_card, void *user_data);
+static int32_t main_view_energy_natural_height(
+    const main_view_energy_ref_t *ref);
+static void main_view_energy_card_body_click_cb(lv_obj_t *card, void *user_data);
+static void main_view_energy_card_range_changed_cb(lv_obj_t *card,
+                                                    time_t start, time_t end,
+                                                    void *user_data);
 static void main_view_dispatch_action(main_view_entity_ref_t *ref,
                                       entity_action_trigger_t trigger);
 static void main_view_open_more_info_cb(const char *entity_id,
@@ -211,6 +261,17 @@ void main_view_apply_theme(main_view_t *main_view)
     }
 
     ha_entity_store_t *store = app_get_ha_entity_store();
+    if (main_view->cards_container && main_view->view) {
+        const size_t card_count = lv_obj_get_child_count(main_view->cards_container);
+        for (size_t i = 0; i < main_view->view->card_count && i < card_count; i++) {
+            if (main_view->view->cards[i].type == SCREEN_CARD_TYPE_STATISTICS_GRAPH)
+                ha_statistics_graph_card_apply_theme(
+                    lv_obj_get_child(main_view->cards_container, i));
+            else if (main_view->view->cards[i].type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH)
+                ha_energy_usage_graph_card_apply_theme(
+                    lv_obj_get_child(main_view->cards_container, i));
+        }
+    }
     for (size_t i = 0; i < main_view->badge_count; ++i) {
         main_view_entity_ref_t *badge = &main_view->badges[i];
         if (badge->badge_pill) {
@@ -224,6 +285,10 @@ void main_view_apply_theme(main_view_t *main_view)
     }
     for (size_t i = 0; i < main_view->entity_count; ++i) {
         main_view_entity_ref_t *ref = &main_view->entities[i];
+        if (ref->energy_card) {
+            ha_energy_date_selection_card_apply_theme(ref->energy_card);
+            continue;
+        }
         if (!ref->tile_card) {
             continue;
         }
@@ -250,6 +315,116 @@ void main_view_apply_theme(main_view_t *main_view)
                 }
             }
         }
+    }
+    for (size_t i = 0; i < main_view->energy_card_count; ++i) {
+        main_view_energy_ref_t *ref = &main_view->energy_cards[i];
+        if (ref->card)
+            main_view_energy_update(ref,
+                app_get_ha_energy_store_for_key(ref->collection_key));
+    }
+    main_view_apply_card_layout(main_view);
+}
+
+size_t main_view_refresh_energy(main_view_t *main_view,
+                                ha_energy_store_t *store)
+{
+    if (!main_view) {
+        return 0;
+    }
+
+    size_t refreshed = 0;
+    for (size_t i = 0; i < main_view->energy_card_count; i++) {
+        main_view_energy_ref_t *ref = &main_view->energy_cards[i];
+        if (!ref->card) {
+            continue;
+        }
+        main_view_energy_update(ref, store);
+        refreshed++;
+    }
+    if (refreshed > 0) {
+        main_view_apply_card_layout(main_view);
+    }
+    return refreshed;
+}
+
+static void main_view_energy_update(main_view_energy_ref_t *ref,
+                                    ha_energy_store_t *store)
+{
+    if (!ref || !ref->card) return;
+    switch (ref->type) {
+    case SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH:
+        ha_energy_usage_graph_card_refresh(ref->card, store);
+        break;
+    case SCREEN_CARD_TYPE_ENERGY_DISTRIBUTION:
+        ha_energy_distribution_card_update(ref->card, store);
+        break;
+    case SCREEN_CARD_TYPE_ENERGY_SOURCES_TABLE:
+        ha_energy_sources_table_update(ref->card, store);
+        break;
+    default:
+        break;
+    }
+}
+
+static int32_t main_view_energy_natural_height(
+    const main_view_energy_ref_t *ref)
+{
+    if (!ref || !ref->card) return 0;
+    switch (ref->type) {
+    case SCREEN_CARD_TYPE_ENERGY_DISTRIBUTION:
+        return ha_energy_distribution_card_get_natural_height(ref->card);
+    case SCREEN_CARD_TYPE_ENERGY_SOURCES_TABLE:
+        return ha_energy_sources_table_get_natural_height(ref->card);
+    default:
+        return 0;
+    }
+}
+
+size_t main_view_refresh_energy_collection(main_view_t *main_view,
+                                           const char *collection_key,
+                                           ha_energy_store_t *store)
+{
+    if (!main_view || !collection_key) return 0;
+    size_t refreshed = 0;
+    for (size_t i = 0; i < main_view->energy_card_count; i++) {
+        main_view_energy_ref_t *ref = &main_view->energy_cards[i];
+        const char *ref_key = ref->collection_key ? ref->collection_key : "";
+        if (!ref->card || strcmp(ref_key, collection_key) != 0) {
+            continue;
+        }
+        main_view_energy_update(ref, store);
+        refreshed++;
+    }
+    if (refreshed) main_view_apply_card_layout(main_view);
+    return refreshed;
+}
+
+void main_view_apply_energy_period(main_view_t *main_view,
+                                   const char *collection_key,
+                                   time_t start, time_t end)
+{
+    if (!main_view || !collection_key) return;
+    for (size_t i = 0; i < main_view->energy_card_count; i++) {
+        main_view_energy_ref_t *ref = &main_view->energy_cards[i];
+        const char *key = ref->collection_key ? ref->collection_key : "";
+        if (ref->card && ref->type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH &&
+            strcmp(key, collection_key) == 0)
+            ha_energy_usage_graph_card_set_period(ref->card, start, end);
+    }
+    for (size_t i = 0; i < main_view->entity_count; i++) {
+        main_view_entity_ref_t *ref = &main_view->entities[i];
+        if (!ref->energy_card || !ref->collection_key ||
+            strcmp(ref->collection_key, collection_key) != 0) {
+            continue;
+        }
+        time_t current_start, current_end;
+        if (ha_energy_date_selection_card_get_range(ref->energy_card,
+                                                    &current_start,
+                                                    &current_end) &&
+            current_start == start && current_end == end) {
+            continue;
+        }
+        ha_energy_date_selection_card_set_range(ref->energy_card, start, end);
     }
 }
 
@@ -319,6 +494,14 @@ size_t main_view_refresh_entity(main_view_t *main_view,
             refreshed += main_view_apply_cached_entity(entity, store) ? 1U : 0U;
         }
     }
+    if (main_view->view && main_view->cards_container) {
+        const size_t card_count = lv_obj_get_child_count(main_view->cards_container);
+        for (size_t i = 0; i < main_view->view->card_count && i < card_count; i++) {
+            if (main_view->view->cards[i].type == SCREEN_CARD_TYPE_STATISTICS_GRAPH)
+                ha_statistics_graph_card_refresh_entity(
+                    lv_obj_get_child(main_view->cards_container, i), entity_id);
+        }
+    }
 
     return refreshed;
 }
@@ -369,6 +552,23 @@ size_t main_view_set_entity_store(main_view_t *main_view,
 
         acquired++;
         main_view_apply_cached_entity(ref, store);
+    }
+
+    for (size_t i = 0; i < main_view->energy_card_count; i++) {
+        main_view_energy_ref_t *ref = &main_view->energy_cards[i];
+        if (ref->card && ref->type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH) {
+            acquired += ha_energy_usage_graph_card_set_entity_store(ref->card,
+                                                                    store);
+        }
+    }
+
+    if (main_view->view && main_view->cards_container) {
+        const size_t card_count = lv_obj_get_child_count(main_view->cards_container);
+        for (size_t i = 0; i < main_view->view->card_count && i < card_count; i++) {
+            if (main_view->view->cards[i].type == SCREEN_CARD_TYPE_STATISTICS_GRAPH)
+                acquired += ha_statistics_graph_card_set_entity_store(
+                    lv_obj_get_child(main_view->cards_container, i), store);
+        }
     }
 
     return acquired;
@@ -467,18 +667,24 @@ static void main_view_clear_refs(main_view_t *main_view)
         lv_free(main_view->entities[i].feature_instances);
         main_view->entities[i].feature_instances = NULL;
         main_view->entities[i].tile_card = NULL;
+        main_view->entities[i].energy_card = NULL;
     }
 
     lv_free(main_view->badges);
     lv_free(main_view->entities);
+    lv_free(main_view->energy_cards);
     main_view->badges = NULL;
     main_view->badge_count = 0;
     main_view->entities = NULL;
     main_view->entity_count = 0;
+    main_view->energy_cards = NULL;
+    main_view->energy_card_count = 0;
     main_view->cards_container = NULL;
     main_view->cards_content_width = -1;
-    main_view->cards_layout_rows = 0;
+    main_view->cards_layout_height = 0;
+    main_view->applying_card_layout = false;
     main_view->pending_view = NULL;
+    main_view->view = NULL;
     main_view->next_card_index = 0;
 }
 
@@ -557,10 +763,17 @@ static void main_view_prepare_cards(main_view_t *main_view, const screen_view_t 
     }
 
     main_view->entities = lv_malloc(sizeof(main_view_entity_ref_t) * view->card_count);
-    if (!main_view->entities) {
+    main_view->energy_cards = lv_malloc(sizeof(main_view_energy_ref_t) * view->card_count);
+    if (!main_view->entities || !main_view->energy_cards) {
+        lv_free(main_view->entities);
+        lv_free(main_view->energy_cards);
+        main_view->entities = NULL;
+        main_view->energy_cards = NULL;
         return;
     }
     memset(main_view->entities, 0, sizeof(main_view_entity_ref_t) * view->card_count);
+    memset(main_view->energy_cards, 0,
+           sizeof(main_view_energy_ref_t) * view->card_count);
 
     lv_obj_t *cards_row = lv_obj_create(main_view->container);
     main_view->cards_container = cards_row;
@@ -573,6 +786,7 @@ static void main_view_prepare_cards(main_view_t *main_view, const screen_view_t 
     lv_obj_set_style_pad_gap(cards_row, MAIN_VIEW_CARD_GAP, 0);
 
     main_view->pending_view = view;
+    main_view->view = view;
     main_view->next_card_index = 0;
     lv_obj_add_event_cb(cards_row,
                         main_view_cards_size_changed_cb,
@@ -595,6 +809,37 @@ bool main_view_build_next_card(main_view_t *main_view)
     lv_obj_t *cards_row = main_view->cards_container;
     const size_t i = main_view->next_card_index++;
     const screen_card_config_t *card_config = &view->cards[i];
+
+    if (card_config->type == SCREEN_CARD_TYPE_STATISTICS_GRAPH) {
+        lv_obj_t *graph_card = ha_statistics_graph_card_create(cards_row,
+            &card_config->data.statistics_graph);
+        if (!graph_card) {
+            ESP_LOGE(TAG, "Failed to create statistics-graph card");
+            lv_obj_create(cards_row);
+        } else
+            lv_obj_add_event_cb(graph_card,
+                main_view_statistics_size_changed_cb,
+                LV_EVENT_SIZE_CHANGED, main_view);
+        goto card_done;
+    }
+
+    if (card_config->type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH) {
+        lv_obj_t *graph_card = ha_energy_usage_graph_card_create(cards_row,
+            &card_config->data.energy_usage_graph);
+        if (!graph_card) {
+            ESP_LOGE(TAG, "Failed to create energy-usage-graph card");
+            lv_obj_create(cards_row);
+        } else
+            lv_obj_add_event_cb(graph_card,
+                main_view_statistics_size_changed_cb,
+                LV_EVENT_SIZE_CHANGED, main_view);
+        if (graph_card) {
+            main_view_register_energy_card(main_view, graph_card,
+                card_config->type,
+                card_config->data.energy_usage_graph.collection_key);
+        }
+        goto card_done;
+    }
 
     if (card_config->type == SCREEN_CARD_TYPE_TILE) {
         main_view_entity_ref_t *ref = &main_view->entities[main_view->entity_count++];
@@ -622,6 +867,62 @@ bool main_view_build_next_card(main_view_t *main_view)
         main_view_apply_display_model(ref, &display_model);
         main_view_sync_features(ref, NULL, NULL);
 
+        goto card_done;
+    }
+
+    if (card_config->type == SCREEN_CARD_TYPE_ENERGY_SOURCES_TABLE) {
+        lv_obj_t *energy_card = ha_energy_sources_table_create(
+            cards_row, &card_config->data.energy_sources_table);
+        if (!energy_card) {
+            ESP_LOGE(TAG, "Failed to create Energy Sources Table card");
+            goto card_done;
+        }
+        main_view_register_energy_card(main_view, energy_card,
+            card_config->type,
+            card_config->data.energy_sources_table.collection_key);
+        goto card_done;
+    }
+
+    if (card_config->type == SCREEN_CARD_TYPE_ENERGY_DATE_SELECTION) {
+        main_view_entity_ref_t *ref = &main_view->entities[main_view->entity_count++];
+        ref->owner = main_view;
+        ref->config_index = i;
+        const char *configured_key =
+            card_config->data.energy_date_selection.collection_key;
+        ref->collection_key = configured_key && configured_key[0]
+                                  ? configured_key
+                                  : "";
+
+        ref->energy_card = ha_energy_date_selection_card_create(cards_row);
+        if (!ref->energy_card) {
+            ESP_LOGE(TAG, "Failed to create energy date selection card");
+            goto card_done;
+        }
+        ha_energy_date_selection_card_set_body_click_cb(
+            ref->energy_card, main_view_energy_card_body_click_cb, ref);
+        ha_energy_date_selection_card_set_range_changed_cb(
+            ref->energy_card, main_view_energy_card_range_changed_cb, ref);
+        ha_energy_store_t *store = app_get_ha_energy_store_for_key(
+            ref->collection_key);
+        time_t start, end;
+        if (ha_energy_store_get_period(store, &start, &end)) {
+            ha_energy_date_selection_card_set_range(ref->energy_card,
+                                                    start, end);
+        }
+
+        goto card_done;
+    }
+
+    if (card_config->type == SCREEN_CARD_TYPE_ENERGY_DISTRIBUTION) {
+        lv_obj_t *energy_card = ha_energy_distribution_card_create(
+            cards_row, &card_config->data.energy_distribution);
+        if (!energy_card) {
+            ESP_LOGE(TAG, "Failed to create Energy Distribution card");
+            goto card_done;
+        }
+        main_view_register_energy_card(main_view, energy_card,
+            card_config->type,
+            card_config->data.energy_distribution.collection_key);
         goto card_done;
     }
 
@@ -657,13 +958,14 @@ static void main_view_finish_cards(main_view_t *main_view)
     main_view->pending_view = NULL;
     lv_obj_update_layout(main_view->cards_container);
     main_view->cards_content_width = -1;
-    main_view->cards_layout_rows = 0;
+    main_view->cards_layout_height = 0;
     main_view_apply_card_layout(main_view);
 }
 
 static void main_view_apply_card_layout(main_view_t *main_view)
 {
-    if (!main_view || !main_view->cards_container) {
+    if (!main_view || !main_view->cards_container ||
+        main_view->applying_card_layout) {
         return;
     }
 
@@ -671,74 +973,104 @@ static void main_view_apply_card_layout(main_view_t *main_view)
     if (cards_width <= 0) {
         return;
     }
+    main_view->applying_card_layout = true;
     const bool width_changed = cards_width != main_view->cards_content_width;
     main_view->cards_content_width = cards_width;
 
     const size_t columns = cards_width >= MAIN_VIEW_CARD_GAP + 2 ? 2 : 1;
     const int32_t column_width = columns == 2
         ? (cards_width - MAIN_VIEW_CARD_GAP) / 2 : cards_width;
-    /* Place each card in the earliest free cell; a full-width card starts
-     * after both columns. */
-    size_t column_rows[2] = {0, 0};
-    size_t total_rows = 0;
+    /* Keep each card's natural height and a uniform pixel gap. */
+    int32_t column_y[2] = {0, 0};
+    int32_t total_height = 0;
     const size_t child_count = lv_obj_get_child_count(main_view->cards_container);
 
     for (size_t i = 0; i < child_count; i++) {
         lv_obj_t *card = lv_obj_get_child(main_view->cards_container, i);
+        const screen_card_config_t *config = main_view->view &&
+            i < main_view->view->card_count ? &main_view->view->cards[i] : NULL;
+        const bool statistics = config &&
+            (config->type == SCREEN_CARD_TYPE_STATISTICS_GRAPH ||
+             config->type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH);
         main_view_entity_ref_t *ref = NULL;
+        main_view_energy_ref_t *energy_ref = NULL;
+        bool date_selection = false;
         for (size_t j = 0; j < main_view->entity_count; j++) {
             if (main_view->entities[j].tile_card == card) {
                 ref = &main_view->entities[j];
                 break;
             }
+            if (main_view->entities[j].energy_card == card) {
+                date_selection = true;
+            }
         }
-        const bool full_width = !ref || ref->tile_config->full_width || columns == 1;
-        const size_t rows = ref
-            ? 1 + ha_tile_card_get_feature_row_count(card) : 1;
+        for (size_t j = 0; j < main_view->energy_card_count; j++) {
+            if (main_view->energy_cards[j].card == card) {
+                energy_ref = &main_view->energy_cards[j];
+                break;
+            }
+        }
+        const bool full_width = statistics || energy_ref || !ref ||
+                                ref->tile_config->full_width || columns == 1;
+        size_t rows = 1;
+        int32_t height = MAIN_VIEW_CARD_HEIGHT;
+        if (statistics) {
+            height = lv_obj_get_height(card);
+        } else if (ref) {
+            rows += ha_tile_card_get_feature_row_count(card);
+            height = (int32_t)(rows * MAIN_VIEW_CARD_HEIGHT +
+                               (rows - 1) * MAIN_VIEW_CARD_GAP);
+        } else if (energy_ref) {
+            height = main_view_energy_natural_height(energy_ref);
+            if (height <= 0) height = MAIN_VIEW_CARD_HEIGHT;
+        } else if (date_selection) {
+            height = HA_ENERGY_DATE_SELECTION_CARD_HEIGHT;
+        } else {
+            height = 54;
+        }
         const int32_t width = full_width ? cards_width : column_width;
-        const int32_t height = ref
-            ? (int32_t)(rows * MAIN_VIEW_CARD_HEIGHT +
-                        (rows - 1) * MAIN_VIEW_CARD_GAP)
-            : 54;
         if (width_changed || lv_obj_get_width(card) != width) {
             lv_obj_set_width(card, width);
         }
-        if (lv_obj_get_height(card) != height) {
+        if (!statistics && lv_obj_get_height(card) != height) {
             lv_obj_set_height(card, height);
         }
 
         size_t column = 0;
-        size_t row = column_rows[0];
+        int32_t y = column_y[0];
         if (full_width) {
-            if (column_rows[1] > row) {
-                row = column_rows[1];
-            }
-            column_rows[0] = row + rows;
-            column_rows[1] = row + rows;
+            if (column_y[1] > y) y = column_y[1];
+            column_y[0] = y + height + MAIN_VIEW_CARD_GAP;
+            column_y[1] = column_y[0];
         } else {
-            if (column_rows[1] < row) {
+            if (column_y[1] < y) {
                 column = 1;
-                row = column_rows[1];
+                y = column_y[1];
             }
-            column_rows[column] = row + rows;
+            column_y[column] = y + height + MAIN_VIEW_CARD_GAP;
         }
         lv_obj_set_pos(card,
                        (int32_t)column * (column_width + MAIN_VIEW_CARD_GAP),
-                       (int32_t)row * (MAIN_VIEW_CARD_HEIGHT + MAIN_VIEW_CARD_GAP));
-        if (row + rows > total_rows) {
-            total_rows = row + rows;
-        }
+                       y);
+        if (y + height > total_height) total_height = y + height;
     }
 
-    if (width_changed || total_rows != main_view->cards_layout_rows) {
-        main_view->cards_layout_rows = total_rows;
-        lv_obj_set_height(main_view->cards_container,
-                          total_rows ? (int32_t)(total_rows * MAIN_VIEW_CARD_HEIGHT +
-                                                 (total_rows - 1) * MAIN_VIEW_CARD_GAP) : 0);
+    /* Extend the scroll content after the last card, not the viewport. */
+    const int32_t content_height = total_height +
+        (child_count ? MAIN_VIEW_CARD_BOTTOM_PADDING : 0);
+    if (width_changed || content_height != main_view->cards_layout_height) {
+        main_view->cards_layout_height = content_height;
+        lv_obj_set_height(main_view->cards_container, content_height);
     }
+    main_view->applying_card_layout = false;
 }
 
 static void main_view_cards_size_changed_cb(lv_event_t *event)
+{
+    main_view_apply_card_layout(lv_event_get_user_data(event));
+}
+
+static void main_view_statistics_size_changed_cb(lv_event_t *event)
 {
     main_view_apply_card_layout(lv_event_get_user_data(event));
 }
@@ -1045,6 +1377,30 @@ static void main_view_tile_body_hold_cb(lv_obj_t *tile_card, void *user_data)
     }
 }
 
+static void main_view_energy_card_body_click_cb(lv_obj_t *card, void *user_data)
+{
+    (void)card;
+    main_view_entity_ref_t *ref = user_data;
+    if (!ref || main_view_action_suppressed(ref)) {
+        return;
+    }
+
+    if (!ref->energy_card || !energy_date_selection_detail_open(ref->energy_card)) {
+        ESP_LOGW(TAG, "Failed to open energy date selection detail");
+    }
+}
+
+static void main_view_energy_card_range_changed_cb(lv_obj_t *card,
+                                                    time_t start, time_t end,
+                                                    void *user_data)
+{
+    (void)card;
+    main_view_entity_ref_t *ref = user_data;
+    if (ref) {
+        screen_ui_select_energy_period(ref->collection_key, start, end);
+    }
+}
+
 static bool main_view_update_ref(main_view_entity_ref_t *ref, const char *name, const char *state)
 {
     if (!ref || (!name && !state)) {
@@ -1089,6 +1445,12 @@ static const char *main_view_card_name(const screen_card_config_t *card)
             return card->data.tile.name;
         }
         return card->data.tile.entity ? card->data.tile.entity : "";
+    }
+
+    if (card->type == SCREEN_CARD_TYPE_ENERGY_DATE_SELECTION) {
+        return card->data.energy_date_selection.collection_key
+                   ? card->data.energy_date_selection.collection_key
+                   : "";
     }
 
     return "";
@@ -1256,9 +1618,37 @@ static void main_view_open_more_info_cb(const char *entity_id,
 
 void main_view_refresh_language(main_view_t *view, ha_entity_store_t *store)
 {
-    if (!view || !store) return;
-    for (size_t i = 0; i < view->badge_count; ++i)
-        main_view_apply_cached_entity(&view->badges[i], store);
-    for (size_t i = 0; i < view->entity_count; ++i)
-        main_view_apply_cached_entity(&view->entities[i], store);
+    if (!view) return;
+    if (store) {
+        for (size_t i = 0; i < view->badge_count; ++i)
+            main_view_apply_cached_entity(&view->badges[i], store);
+    }
+    for (size_t i = 0; i < view->entity_count; ++i) {
+        main_view_entity_ref_t *ref = &view->entities[i];
+        if (ref->energy_card)
+            ha_energy_date_selection_card_refresh_date(ref->energy_card);
+        else if (store)
+            main_view_apply_cached_entity(ref, store);
+    }
+    if (view->cards_container && view->view) {
+        const size_t card_count = lv_obj_get_child_count(view->cards_container);
+        for (size_t i = 0; i < view->view->card_count && i < card_count; ++i) {
+            if (view->view->cards[i].type == SCREEN_CARD_TYPE_ENERGY_USAGE_GRAPH)
+                ha_energy_usage_graph_card_apply_theme(
+                    lv_obj_get_child(view->cards_container, i));
+            else if (view->view->cards[i].type == SCREEN_CARD_TYPE_STATISTICS_GRAPH)
+                ha_statistics_graph_card_refresh_language(
+                    lv_obj_get_child(view->cards_container, i));
+        }
+    }
+}
+
+void main_view_refresh_energy_date(main_view_t *view)
+{
+    if (!view) return;
+    for (size_t i = 0; i < view->entity_count; ++i) {
+        main_view_entity_ref_t *ref = &view->entities[i];
+        if (ref->energy_card)
+            ha_energy_date_selection_card_refresh_today(ref->energy_card);
+    }
 }

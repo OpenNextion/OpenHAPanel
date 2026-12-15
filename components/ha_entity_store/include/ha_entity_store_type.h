@@ -81,6 +81,7 @@ typedef struct {
     bool has_state_class;
     bool has_display_precision;
     uint8_t display_precision;
+    bool integer_step_and_state;
     /* Home Assistant last_updated: when the entity was last updated. */
     char last_updated[HA_ENTITY_STORE_DATETIME_MAX];
     /* Home Assistant last_changed: when the state itself last changed. */

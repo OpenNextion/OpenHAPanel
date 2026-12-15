@@ -8,6 +8,7 @@
 #include "app.h"
 #include "assets/ha_ui_assets.h"
 #include "assets/mdi_symbol_def.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "entity_handlers/ha_datetime_format.h"
 #include "esp_log.h"
 #include "screen/components/ha_relative_time_label.h"
@@ -153,6 +154,37 @@ static void siren_call_reverse(const char *entity_id, const char *source)
     else {
         ESP_LOGI(TAG, "%s siren.%s sent for %s", source, service, entity_id);
     }
+}
+
+static void siren_call_power(const char *entity_id, bool on)
+{
+    const char *service = on ? "turn_on" : "turn_off";
+    if (!entity_id || !entity_id[0]) {
+        ESP_LOGW(TAG, "%s ignored: empty entity_id", service);
+        return;
+    }
+
+    esp_err_t err = app_ha_call_entity_service("siren", service, entity_id);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG,
+                 "siren.%s for %s failed to send: %s",
+                 service,
+                 entity_id,
+                 esp_err_to_name(err));
+    }
+    else {
+        ESP_LOGI(TAG, "siren.%s sent for %s", service, entity_id);
+    }
+}
+
+static void siren_power_buttons_changed(bool on, void *user_data)
+{
+    const entity_more_info_context_t *context = user_data;
+    if (!context || !context->snapshot.entity_id[0]) {
+        ESP_LOGW(TAG, "assumed power button tapped but context/entity_id is empty");
+        return;
+    }
+    siren_call_power(context->snapshot.entity_id, on);
 }
 
 static bool siren_handle_action(const entity_action_context_t *context)
@@ -513,6 +545,33 @@ static void siren_build_control(lv_obj_t *parent,
                       is_on ? MDI_SYMBOL_VOLUME_HIGH : MDI_SYMBOL_VOLUME_OFF);
 }
 
+static void siren_build_assumed_power_buttons(lv_obj_t *parent,
+                                              const entity_more_info_context_t *context,
+                                              bool state_unknown)
+{
+    const bool unavailable = entity_handler_snapshot_is_service_unavailable(
+        &context->snapshot);
+    const bool is_on = !unavailable && siren_entity_snapshot_is_on(&context->snapshot);
+
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_VOLUME_HIGH,
+        .off_symbol = MDI_SYMBOL_VOLUME_OFF,
+        .on_active_color = SIREN_TILE_ICON_ON,
+    };
+    lv_obj_t *control = ha_control_button_group_create(parent, &config);
+    if (!control) {
+        return;
+    }
+    if (bsp_lcd_is_landscape()) {
+        ha_control_button_group_set_height(control, SIREN_TRACK_HEIGHT_LAND);
+    }
+    ha_control_button_group_set_state(control, !state_unknown, is_on);
+    ha_control_button_group_set_disabled(control, unavailable);
+    ha_control_button_group_set_change_cb(control,
+                                           siren_power_buttons_changed,
+                                           (void *)context);
+}
+
 static esp_err_t siren_render_more_info(
     const entity_more_info_context_t *context)
 {
@@ -521,7 +580,19 @@ static esp_err_t siren_render_more_info(
     }
     lv_obj_t *content = siren_more_info_build_page(context);
     siren_build_state_block(content, context);
-    siren_build_control(content, context);
+
+    bool assumed_state = false;
+    ha_entity_store_get_attr_bool(context->store,
+                                  context->snapshot.entity_id,
+                                  "assumed_state",
+                                  &assumed_state);
+    const bool state_unknown = strcmp(context->snapshot.state, "unknown") == 0;
+    if (assumed_state || state_unknown) {
+        siren_build_assumed_power_buttons(content, context, state_unknown);
+    }
+    else {
+        siren_build_control(content, context);
+    }
     return ESP_OK;
 }
 

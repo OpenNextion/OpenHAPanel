@@ -125,3 +125,10 @@ CONFIG_LWIP_SNTP_MAX_SERVERS=2
 # the jitter is what protects the NTP servers from a thundering herd.
 CONFIG_LWIP_SNTP_STARTUP_DELAY=y
 CONFIG_LWIP_SNTP_MAXIMUM_STARTUP_DELAY=500
+
+# The HA data connection receives WebSocket responses while several feature
+# workers may enqueue their next request. Keep receive processing independent
+# from outbound commands so a chained Energy Store request cannot time out on
+# the WebSocket client's receive lock.
+CONFIG_ESP_WS_CLIENT_SEPARATE_TX_LOCK=y
+CONFIG_ESP_WS_CLIENT_TX_LOCK_TIMEOUT_MS=2000

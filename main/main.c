@@ -9,10 +9,15 @@
 #include "nvs_storage.h"
 #include "nvs_flash.h"
 #include "littlefs.h"
+#include "ha_ui_font.h"
+#include "freetype_psram.h"
 #include "esp_netif.h"
 #include "esp_event.h"
 #include "miniz.h"
 #include "ha_ui_font_data.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,13 +30,16 @@ static const char *ota_image_state_to_string(esp_ota_img_states_t state);
 static void setup_cjson_hooks(void);
 static void *psram_malloc(size_t size);
 static void psram_free(void *ptr);
-static void install_ui_font(void);
+static bool install_ui_font(void);
+static void start_ui_font_install_task(void);
 
 static const char *TAG = "main";
 
 #define FW_STATE_NVS_NS "esp32_cfg"
 #define FW_STATE_NVS_KEY_ESP32_VERSION "esp32_ver"
 #define FW_STATE_NVS_KEY_ESP32_TYPE "esp32_type"
+#define UI_FONT_INSTALL_TASK_STACK_SIZE (12 * 1024)
+#define UI_FONT_INSTALL_TASK_PRIORITY   (tskIDLE_PRIORITY + 1)
 
 static esp_err_t save_esp32_info_to_nvs(void)
 {
@@ -81,7 +89,6 @@ static void esp_init(void)
     ESP_ERROR_CHECK(esp_netif_init());
     /* Initialize the LittleFS file system */
     ESP_ERROR_CHECK(little_file_system_init());
-    install_ui_font();
 }
 
 #define UI_FONT_DIR ROOT_PATH "/fonts"
@@ -119,9 +126,15 @@ static bool ui_font_is_current(void)
 
     unsigned char buffer[4096];
     uint32_t hash = 0x811c9dc5u;
+    size_t bytes_since_yield = 0;
     size_t count;
     while ((count = fread(buffer, 1, sizeof(buffer), file)) != 0) {
         hash = ui_font_hash(hash, buffer, count);
+        bytes_since_yield += count;
+        if (bytes_since_yield >= 64 * 1024) {
+            bytes_since_yield = 0;
+            vTaskDelay(1);
+        }
     }
     bool valid = !ferror(file) && hash == HA_UI_FONT_FNV1A;
     fclose(file);
@@ -141,6 +154,9 @@ static int ui_font_write(const void *data, int len, void *user)
     }
     writer->size += (size_t)len;
     writer->hash = ui_font_hash(writer->hash, data, (size_t)len);
+    /* LittleFS writes ultimately program SPI flash. Let the display and
+     * networking tasks run between inflater output chunks. */
+    vTaskDelay(1);
     return 1;
 }
 
@@ -186,12 +202,12 @@ static tinfl_status ui_font_inflate(const unsigned char *packed, size_t packed_s
     return status;
 }
 
-static void install_ui_font(void)
+static bool install_ui_font(void)
 {
-    if (ui_font_is_current()) return;
+    if (ui_font_is_current()) return true;
     if (mkdir(UI_FONT_DIR, 0777) != 0 && errno != EEXIST) {
         ESP_LOGE(TAG, "Unable to create font directory: errno=%d", errno);
-        return;
+        return false;
     }
 
     /* Free the old copy first: the 3968 KiB files partition cannot hold two
@@ -201,7 +217,7 @@ static void install_ui_font(void)
     FILE *file = fopen(UI_FONT_TEMP, "wb");
     if (!file) {
         ESP_LOGE(TAG, "Unable to create UI font: errno=%d", errno);
-        return;
+        return false;
     }
 
     ui_font_writer_t writer = {.file = file, .size = 0, .hash = 0x811c9dc5u};
@@ -225,15 +241,53 @@ static void install_ui_font(void)
                  (unsigned)writer.size, (unsigned)HA_UI_FONT_SIZE,
                  (unsigned long)writer.hash, (unsigned long)HA_UI_FONT_FNV1A,
                  writer.write_errno, flush_errno, close_errno);
-        return;
+        return false;
     }
     if (rename(UI_FONT_TEMP, UI_FONT_PATH) != 0) {
         int rename_errno = errno;
         unlink(UI_FONT_TEMP);
         ESP_LOGE(TAG, "Unable to rename UI font: errno=%d", rename_errno);
-        return;
+        return false;
     }
     ESP_LOGI(TAG, "Installed UI TTF (%u bytes)", (unsigned)writer.size);
+    return true;
+}
+
+static void ui_font_install_task(void *arg)
+{
+    (void)arg;
+    ESP_LOGI(TAG, "Background UI font validation/install started");
+
+    bool ready = install_ui_font();
+    if (ready && !ha_freetype_preload_psram()) {
+        ESP_LOGW(TAG, "UI TTF installed but PSRAM preload failed; FreeType will retry on demand");
+    }
+
+    ha_ui_font_set_ttf_available(ready);
+    UBaseType_t stack_min_free = uxTaskGetStackHighWaterMark(NULL);
+    if (ready) {
+        ESP_LOGI(TAG, "Background UI font is ready; task stack minimum free=%u bytes",
+                 (unsigned)stack_min_free);
+    } else {
+        ESP_LOGE(TAG, "Background UI font installation failed; task stack minimum free=%u bytes",
+                 (unsigned)stack_min_free);
+    }
+    vTaskDeleteWithCaps(NULL);
+}
+
+static void start_ui_font_install_task(void)
+{
+    ha_ui_font_set_ttf_available(false);
+    BaseType_t created = xTaskCreateWithCaps(ui_font_install_task,
+                                             "ui_font_install",
+                                             UI_FONT_INSTALL_TASK_STACK_SIZE,
+                                             NULL,
+                                             UI_FONT_INSTALL_TASK_PRIORITY,
+                                             NULL,
+                                             MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (created != pdPASS) {
+        ESP_LOGE(TAG, "Unable to start background UI font installer");
+    }
 }
 
 void app_main(void)
@@ -249,6 +303,7 @@ void app_main(void)
     dump_ota_partition_info();
     check_ram_timer_init();
     app_init();
+    start_ui_font_install_task();
 }
 
 /**

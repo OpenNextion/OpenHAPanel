@@ -3,6 +3,8 @@
     import { dndzone, SHADOW_ITEM_MARKER_PROPERTY_NAME, type DndEvent, type Item as DndItem } from 'svelte-dnd-action';
     import SvgIcon from '@/component/Icon/SvgIcon.svelte';
     import HassEntityRow from '@/component/HassEntityRow/HassEntityRow.svelte';
+    import StatisticsGraphCard from '@/component/StatisticsGraph/StatisticsGraphCard.svelte';
+    import EnergyCardPreview from '@/component/EnergyCardPreview.svelte';
     import { getRenderableTileFeatures } from '@/constant/tileFeatureRules';
     import { getTileFeaturePosition } from '@/constant/tileFeaturePosition';
     import { haRegistryStore } from '@/stores/haRegistry';
@@ -23,13 +25,13 @@
         editing: boolean;
         screenTitle: string;
         onAdd: () => void;
-        onSettings: (entityId: string) => void;
+        onSettings: (cardId: string) => void;
         onReorder: (cards: IHassScreenConfigCard[]) => void;
     } = $props();
 
     type TCardItem = DndItem & { id: string; value: IHassScreenConfigCard };
     let dndItems = $state<TCardItem[] | null>(null);
-    const items: TCardItem[] = $derived(dndItems ?? cards.map((card) => ({ id: card.data.entity, value: card })));
+    const items: TCardItem[] = $derived(dndItems ?? cards.map((card, index) => ({ id: card.id ?? card.data.entity ?? `${card.type}-${index}`, value: card })));
 
     $effect(() => {
         if (!editing) dndItems = null;
@@ -45,6 +47,7 @@
     }
 
     function getEntityRowSpan(card: IHassScreenConfigCard, state: IHassStateEntry | undefined) {
+        if (card.type !== 'tile' || !card.data.entity) return 1;
         const features = card.data.features ?? [];
         const renderedCount = getRenderableTileFeatures(card.data.entity, state, features).length;
         if (!renderedCount) return 1;
@@ -65,6 +68,7 @@
         {#if cards.length}
             <div
                 class="screen-entities"
+                class:has-content-cards={cards.some((card) => card.type !== 'tile')}
                 role="list"
                 aria-label={$_('page.screen.entityList', { values: { name: screenTitle } })}
                 use:dndzone={{
@@ -83,28 +87,52 @@
             >
                 {#each items as item (`${item.id}-${item[SHADOW_ITEM_MARKER_PROPERTY_NAME] ? 'shadow' : 'item'}`)}
                     {@const card = item.value}
-                    {@const rowSpan = getEntityRowSpan(card, $haRegistryStore.statesById.get(card.data.entity))}
+                    {@const entityId = card.data.entity ?? ''}
+                    {@const cardId = card.id ?? entityId}
+                    {@const isTile = card.type === 'tile'}
+                    {@const rowSpan = getEntityRowSpan(card, $haRegistryStore.statesById.get(entityId))}
                     <div
                         class:sortable-item={editing}
-                        class:full-width={card.data.full_width}
+                        class:content-card={!isTile}
+                        class:statistics-graph-preview-card={card.type === 'statistics-graph'}
+                        class:energy-usage-graph-preview-card={card.type === 'energy-usage-graph'}
+                        class:energy-sources-table-preview-card={card.type === 'energy-sources-table'}
+                        class:full-width={!isTile || card.data.full_width !== false}
                         class:multi-row={rowSpan > 1}
                         class="screen-entity-sort-item"
                         style:--screen-entity-row-span={rowSpan}
                         role="listitem"
                     >
-                        <HassEntityRow
-                            entityId={card.data.entity}
-                            compactPreview
-                            fullWidth={card.data.full_width}
-                            showIconBackground={shouldShowScreenEntityIconBackground(card.data.entity, card.data.actionConfig)}
-                            features={card.data.features ?? []}
-                            featuresPosition={getTileFeaturePosition(card.data.features_position)}
-                            interactiveElement="div"
-                            onclick={editing ? () => onSettings(card.data.entity) : undefined}
-                        />
+                        {#if isTile}
+                            <HassEntityRow
+                                entityId={entityId}
+                                compactPreview
+                                fullWidth={card.data.full_width}
+                                showIconBackground={shouldShowScreenEntityIconBackground(entityId, card.data.actionConfig)}
+                                features={card.data.features ?? []}
+                                featuresPosition={getTileFeaturePosition(card.data.features_position)}
+                                interactiveElement="div"
+                                onclick={editing ? () => onSettings(cardId) : undefined}
+                            />
+                        {:else}
+                            {#snippet contentCard()}
+                                {#if card.type === 'statistics-graph'}<StatisticsGraphCard {card} compact />
+                                {:else if card.type.startsWith('energy-')}<EnergyCardPreview {card} compact />{/if}
+                            {/snippet}
+                            {#if editing}
+                                <div class="preview-card-button editing" role="button" tabindex="0" aria-label={card.data.title || card.type}
+                                    onclick={() => onSettings(cardId)}
+                                    onkeydown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); onSettings(cardId); } }}>{@render contentCard()}</div>
+                            {:else}<div class="preview-card-button">{@render contentCard()}</div>{/if}
+                        {/if}
                     </div>
                 {/each}
             </div>
         {/if}
     </div>
 {/if}
+
+<style lang="scss">
+    .preview-card-button { display:block; width:100%; padding:0; border:0; border-radius:var(--screen-card-border-radius); background:transparent; color:inherit; text-align:left; cursor:default; }
+    .preview-card-button.editing { cursor:pointer; }
+</style>

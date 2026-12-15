@@ -1,0 +1,18 @@
+.card-field { font-size:0.875rem; }
+.statistics-ha-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:1rem; }
+.statistics-primary-grid { grid-template-areas:"chart period" "range period"; align-items:start; }
+.statistics-chart-type { grid-area:chart; }
+.statistics-period { grid-area:period; }
+.statistics-time-range { grid-area:range; }
+.statistics-summary-grid { align-items:start; }
+.statistics-summary-grid .card-field-range { grid-template-columns:minmax(0,1fr); }
+.statistic-detail-fields { display:grid; gap:0.75rem; padding:0.75rem; border:1px solid var(--bs-border-color); border-radius:0.5rem; }
+
+.card-field-range { display:grid; grid-template-columns:1fr 1fr; gap:0.75rem; }
+
+@media (max-width:43.75rem) {
+.statistics-ha-grid,.card-field-range { grid-template-columns:minmax(0,1fr); }
+.statistics-primary-grid { grid-template-areas:none; }
+.statistics-chart-type,.statistics-period,.statistics-time-range { grid-area:auto; }
+.card-config-fields { overflow:visible; }
+}

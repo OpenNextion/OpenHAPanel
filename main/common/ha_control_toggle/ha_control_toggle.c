@@ -6,8 +6,8 @@
 #include "screen_theme.h"
 
 #define TOGGLE_HEIGHT          56
-#define TOGGLE_TRACK_RADIUS    20
-#define TOGGLE_KNOB_RADIUS     20
+#define TOGGLE_TRACK_RADIUS    12
+#define TOGGLE_KNOB_RADIUS     12
 
 #define TOGGLE_TRACK_OPA        51
 #define TOGGLE_TRACK_OFF       0x9E9E9E

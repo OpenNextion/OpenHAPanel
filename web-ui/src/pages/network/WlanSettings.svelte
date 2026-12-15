@@ -1,6 +1,6 @@
 <script lang="ts">
     import { _ } from 'svelte-i18n';
-    import { push } from 'svelte-spa-router';
+    import { push } from '@/utils/spaNavigation';
     import NetworkPageHeader from '@/component/PageHeader/PageHeader.svelte';
     import { initializeWifiIpDraft, networkStore } from '@/stores/network';
     import { EIPAcquisition } from '@/types/network';

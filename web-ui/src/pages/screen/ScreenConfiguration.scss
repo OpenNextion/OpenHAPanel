@@ -1,6 +1,10 @@
     .screen-config-page {
         --screen-preview-width: 13.375rem;
         --screen-preview-height: 20.0625rem;
+        --screen-preview-chart-height: 8.1875rem;
+        --screen-preview-table-title-height: 2.05rem;
+        --screen-preview-table-header-height: 2.34375rem;
+        --screen-preview-table-row-height: 2.175rem;
         --screen-card-width: 14.875rem;
         --screen-card-height: 24rem;
         --screen-grid-width: 46.25rem;
@@ -14,6 +18,10 @@
     .screen-config-page.landscape {
         --screen-preview-width: 20.0625rem;
         --screen-preview-height: 13.375rem;
+        --screen-preview-chart-height: 6.5625rem;
+        --screen-preview-table-title-height: 2.05rem;
+        --screen-preview-table-header-height: 2.34375rem;
+        --screen-preview-table-row-height: 2.175rem;
         --screen-card-width: 22.8125rem;
         --screen-card-height: 17.3125rem;
         --screen-grid-width: 46.4375rem;
@@ -69,7 +77,7 @@
         height: var(--screen-card-height);
         padding: 0.75rem;
         border: 0;
-        border-radius: 0.75rem;
+        border-radius: var(--screen-card-border-radius);
         background: var(--screen-card-background);
     }
     .screen-card-shell {
@@ -89,7 +97,7 @@
     .screen-card-dragged-content-preview {
         scale: 1.1;
         box-shadow: 0 0 0 0.125rem rgba(1, 119, 253, 1);
-        border-radius: 0.75rem;
+        border-radius: var(--screen-card-border-radius);
     }
     .screen-item-dragged-content-preview {
         box-shadow: 0 0 0 0.125rem rgba(1, 119, 253, 1);
@@ -284,6 +292,44 @@
         overflow: hidden;
         background: var(--screen-background);
         transform: translateX(-50%);
+    }
+    /* Match the ESP32 graph viewport heights in the compact device preview. */
+    .screen-config-device-preview .statistics-graph-preview-card .statistics-chart-wrap {
+        box-sizing: border-box;
+        height: var(--screen-preview-chart-height);
+        min-height: 0;
+        margin-top: 0.3125rem;
+        aspect-ratio: auto;
+        flex: 0 0 auto;
+    }
+    .screen-config-device-preview .energy-usage-graph-preview-card .usage-plot > svg {
+        height: var(--screen-preview-chart-height);
+        overflow: hidden;
+    }
+    .screen-config-device-preview .energy-usage-graph-preview-card .usage-plot {
+        overflow: hidden;
+    }
+    .screen-config-device-preview .energy-usage-graph-preview-card .energy-legend-item,
+    .screen-config-device-preview .energy-usage-graph-preview-card .legend-overflow {
+        padding-block: 0.041875rem;
+    }
+    .screen-config-device-preview .energy-sources-table-preview-card .energy-heading {
+        box-sizing: border-box;
+        height: var(--screen-preview-table-title-height);
+        min-height: 0;
+        padding-block: 0.125rem;
+        overflow: hidden;
+    }
+    .screen-config-device-preview .energy-sources-table-preview-card .energy-sources-table.compact thead th {
+        box-sizing: border-box;
+        height: var(--screen-preview-table-header-height);
+        padding-block: 0.15625rem;
+    }
+    .screen-config-device-preview .energy-sources-table-preview-card .energy-sources-table.compact tbody th,
+    .screen-config-device-preview .energy-sources-table-preview-card .energy-sources-table.compact tbody td {
+        box-sizing: border-box;
+        height: var(--screen-preview-table-row-height);
+        padding-block: 0.125rem;
     }
     .screen-config-device-preview {
         position: relative;
@@ -576,13 +622,23 @@
         min-height: max-content;
         max-height: none;
         width: 100%;
-        padding: 0;
+        padding: 0 0 1rem;
         grid-column: 1 / -1;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         grid-auto-rows: var(--screen-entity-row-height);
         align-content: start;
         gap: 0.5rem;
         overflow: visible;
+    }
+    .screen-entities.has-content-cards {
+        /* A capped preview must scroll its rows, rather than shrink them below card height. */
+        grid-auto-rows: max-content;
+    }
+    .screen-entities.has-content-cards > .screen-entity-sort-item {
+        min-height: var(--screen-entity-row-height);
+    }
+    .screen-entities.has-content-cards > .screen-entity-sort-item.content-card {
+        min-height: 0;
     }
     .screen-entity-sort-item {
         width: 100%;
@@ -594,7 +650,7 @@
         background: transparent;
         font: inherit;
         text-align: left;
-        border-radius: 0.65rem;
+        border-radius: var(--screen-card-border-radius);
         -webkit-touch-callout: none;
         -webkit-user-select: none;
         user-select: none;
@@ -770,9 +826,6 @@
             justify-content: center;
             gap: 0.3125rem;
         }
-        .screen-config-device-preview .screen-entity-sort-item {
-            border-radius: 0.4375rem;
-        }
     }
     @media (min-width: 52.0625rem) {
         .screen-config-page {
@@ -794,6 +847,10 @@
             --screen-card-width: 100%;
             --screen-card-height: auto;
             --screen-preview-width: 20.1875rem;
+            --screen-preview-chart-height: 12.1875rem;
+            --screen-preview-table-title-height: 3.0625rem;
+            --screen-preview-table-header-height: 3.5rem;
+            --screen-preview-table-row-height: 3.25rem;
             width: 100%;
         }
         .screen-config-page:not(.landscape) {
@@ -803,6 +860,7 @@
             --screen-content-width: 91.56%;
             --screen-card-width: 100%;
             --screen-card-height: auto;
+            --screen-preview-chart-height: 9.8125rem;
             --screen-grid-width: 100%;
             --screen-grid-height: auto;
             --screen-grid-columns: 1;

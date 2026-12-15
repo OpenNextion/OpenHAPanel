@@ -6,6 +6,7 @@
 #include "app.h"
 #include "assets/ha_ui_assets.h"
 #include "assets/mdi_symbol_def.h"
+#include "common/ha_control_button_group/ha_control_button_group.h"
 #include "common/ha_control_select/ha_control_select.h"
 #include "common/ha_control_select_menu/ha_control_select_menu.h"
 #include "common/ha_control_slider/ha_control_slider.h"
@@ -37,7 +38,7 @@ static const char *TAG = "fan_feature_handler";
 #define FAN_UNAVAILABLE_ITEM_DARK    0x464646
 #define FAN_UNAVAILABLE_ICON_DARK    0x8D8D8D
 
-#define FAN_SPEED_OPTION_RADIUS     8
+#define FAN_SPEED_OPTION_RADIUS     12
 #define FAN_SPEED_OPTION_GAP        4
 
 typedef enum {
@@ -575,6 +576,63 @@ static esp_err_t fan_create_toggle(entity_feature_instance_t *instance)
     return ESP_OK;
 }
 
+typedef enum {
+    FAN_TOGGLE_CONTROL_TOGGLE = 0,
+    FAN_TOGGLE_CONTROL_BUTTONS = 1,
+} fan_toggle_control_t;
+
+static fan_toggle_control_t fan_toggle_control_type(lv_obj_t *host)
+{
+    return (fan_toggle_control_t)(uintptr_t)lv_obj_get_user_data(host);
+}
+
+static void fan_toggle_set_control_type(lv_obj_t *host,
+                                        fan_toggle_control_t type)
+{
+    lv_obj_set_user_data(host, (void *)(uintptr_t)type);
+}
+
+static bool fan_toggle_uses_buttons(ha_entity_store_t *store,
+                                    const char *entity_id,
+                                    const ha_entity_snapshot_t *snapshot)
+{
+    if (!snapshot) {
+        return false;
+    }
+    bool assumed_state = false;
+    if (store && entity_id) {
+        ha_entity_store_get_attr_bool(store, entity_id, "assumed_state",
+                                      &assumed_state);
+    }
+    return assumed_state || strcmp(snapshot->state, "unknown") == 0;
+}
+
+static void fan_delete_control(entity_feature_instance_t *instance)
+{
+    if (instance->control) {
+        lv_obj_delete(instance->control);
+        instance->control = NULL;
+    }
+}
+
+static esp_err_t fan_create_buttons(entity_feature_instance_t *instance)
+{
+    const ha_control_button_group_config_t config = {
+        .on_symbol = MDI_SYMBOL_FAN,
+        .off_symbol = MDI_SYMBOL_FAN_OFF,
+        .on_active_color = FAN_CONTROL_ON_COLOR,
+        .feature_mode = true,
+    };
+    instance->control = ha_control_button_group_create(instance->host, &config);
+    if (!instance->control) {
+        return ESP_ERR_NO_MEM;
+    }
+    ha_control_button_group_set_disabled(instance->control, true);
+    ha_control_button_group_set_change_cb(instance->control, toggle_changed,
+                                          instance);
+    return ESP_OK;
+}
+
 static esp_err_t fan_create_speed_slider(entity_feature_instance_t *instance,
                                          fan_feature_data_t *data)
 {
@@ -710,6 +768,7 @@ static esp_err_t fan_feature_create(entity_feature_instance_t *instance)
 
     switch (instance->config->type) {
     case SCREEN_FEATURE_TOGGLE:
+        fan_toggle_set_control_type(instance->host, FAN_TOGGLE_CONTROL_TOGGLE);
         return fan_create_toggle(instance);
     case SCREEN_FEATURE_FAN_SPEED:
         return fan_create_speed(instance);
@@ -730,12 +789,48 @@ static esp_err_t fan_feature_create(entity_feature_instance_t *instance)
 }
 
 static void fan_update_toggle(entity_feature_instance_t *instance,
+                              ha_entity_store_t *store,
                               const ha_entity_snapshot_t *snapshot)
 {
-    if (!instance || !instance->control) return;
+    if (!instance || !instance->host) return;
     const bool available = snapshot &&
                            !entity_handler_snapshot_is_unavailable(snapshot);
     const bool on = available && strcmp(snapshot->state, "on") == 0;
+
+    const bool use_buttons = fan_toggle_uses_buttons(store,
+                                                     instance->entity_id,
+                                                     snapshot);
+    const fan_toggle_control_t current =
+        fan_toggle_control_type(instance->host);
+    if (use_buttons && current != FAN_TOGGLE_CONTROL_BUTTONS) {
+        fan_delete_control(instance);
+        if (fan_create_buttons(instance) != ESP_OK) {
+            return;
+        }
+        fan_toggle_set_control_type(instance->host,
+                                    FAN_TOGGLE_CONTROL_BUTTONS);
+    } else if (!use_buttons && current != FAN_TOGGLE_CONTROL_TOGGLE) {
+        fan_delete_control(instance);
+        if (fan_create_toggle(instance) != ESP_OK) {
+            return;
+        }
+        fan_toggle_set_control_type(instance->host,
+                                    FAN_TOGGLE_CONTROL_TOGGLE);
+    }
+
+    if (!instance->control) {
+        return;
+    }
+    if (use_buttons) {
+        const bool state_unknown = snapshot &&
+                                   strcmp(snapshot->state, "unknown") == 0;
+        ha_control_button_group_set_state(instance->control,
+                                          !state_unknown, on);
+        ha_control_button_group_set_disabled(
+            instance->control,
+            entity_handler_snapshot_is_service_unavailable(snapshot));
+        return;
+    }
 
     ha_control_toggle_set_active_color(instance->control,
                                        lv_color_hex(fan_toggle_on_knob()));
@@ -907,6 +1002,30 @@ static void fan_update_select(entity_feature_instance_t *instance,
     fan_apply_unavailable_icons_style(instance->control, available);
 }
 
+static bool fan_match_preset_value(const cJSON *modes,
+                                   const char *current,
+                                   char *out,
+                                   size_t out_size)
+{
+    if (!cJSON_IsArray(modes) || !current || !current[0] ||
+        !out || out_size == 0) {
+        return false;
+    }
+    const cJSON *mode = NULL;
+    cJSON_ArrayForEach(mode, modes) {
+        if (!cJSON_IsString(mode) || !mode->valuestring) {
+            continue;
+        }
+        char normalized[64];
+        i18n_display_copy(normalized, sizeof(normalized), mode->valuestring);
+        if (strcmp(normalized, current) == 0) {
+            lv_strlcpy(out, mode->valuestring, out_size);
+            return true;
+        }
+    }
+    return false;
+}
+
 static void fan_update_select_preset(entity_feature_instance_t *instance,
                                      ha_entity_store_t *store,
                                      const ha_entity_snapshot_t *snapshot,
@@ -939,7 +1058,6 @@ static void fan_update_select_preset(entity_feature_instance_t *instance,
                 count++;
             }
             ha_control_select_menu_set_options(instance->control, menu_opts, count);
-            cJSON_Delete(modes);
         } else {
             ha_control_select_option_t icon_opts[FAN_SELECT_MAX_OPTIONS] = {0};
             uint32_t count = 0;
@@ -958,10 +1076,10 @@ static void fan_update_select_preset(entity_feature_instance_t *instance,
                 count++;
             }
             ha_control_select_set_options_array(instance->control, icon_opts, count);
-            cJSON_Delete(modes);
         }
     } else if (available) {
         cJSON_Delete(modes);
+        modes = NULL;
         if (dropdown) {
             ha_control_select_menu_set_options(instance->control, NULL, 0);
         } else {
@@ -969,6 +1087,7 @@ static void fan_update_select_preset(entity_feature_instance_t *instance,
         }
     } else {
         cJSON_Delete(modes);
+        modes = NULL;
     }
 
     char selected[64] = "";
@@ -976,26 +1095,24 @@ static void fan_update_select_preset(entity_feature_instance_t *instance,
         lv_strlcpy(selected,
                    ha_control_select_menu_get_value(instance->control),
                    sizeof(selected));
-        if (store) {
-            char current[64] = "";
-            if (ha_entity_store_get_attr_string(store, instance->entity_id,
-                                                "preset_mode", current,
-                                                sizeof(current)) == ESP_OK) {
-                lv_strlcpy(selected, current, sizeof(selected));
-            }
-        }
     } else {
         lv_strlcpy(selected, ha_control_select_get_value(instance->control),
                    sizeof(selected));
-        if (store) {
-            char current[64] = "";
-            if (ha_entity_store_get_attr_string(store, instance->entity_id,
-                                                "preset_mode", current,
-                                                sizeof(current)) == ESP_OK) {
+    }
+    if (store) {
+        char current[64] = "";
+        if (ha_entity_store_get_attr_string(store, instance->entity_id,
+                                            "preset_mode", current,
+                                            sizeof(current)) == ESP_OK) {
+            char raw[64] = "";
+            if (fan_match_preset_value(modes, current, raw, sizeof(raw))) {
+                lv_strlcpy(selected, raw, sizeof(selected));
+            } else {
                 lv_strlcpy(selected, current, sizeof(selected));
             }
         }
     }
+    cJSON_Delete(modes);
     if (dropdown) {
         ha_control_select_menu_set_value(instance->control, selected);
         ha_control_select_menu_set_icon(
@@ -1070,7 +1187,7 @@ static void fan_feature_update(entity_feature_instance_t *instance,
 
     switch (instance->config->type) {
     case SCREEN_FEATURE_TOGGLE:
-        fan_update_toggle(instance, snapshot);
+        fan_update_toggle(instance, store, snapshot);
         break;
     case SCREEN_FEATURE_FAN_SPEED:
         fan_update_speed(instance, store, snapshot);
@@ -1096,8 +1213,16 @@ static void fan_feature_apply_theme(entity_feature_instance_t *instance)
 
     switch (instance->config->type) {
     case SCREEN_FEATURE_TOGGLE:
-        if (instance->control) {
-            ha_control_toggle_refresh_theme(instance->control);
+        if (!instance->control) {
+            break;
+        }
+        if (fan_toggle_control_type(instance->host) ==
+            FAN_TOGGLE_CONTROL_BUTTONS) {
+            ha_control_button_group_refresh_theme(instance->control);
+            break;
+        }
+        ha_control_toggle_refresh_theme(instance->control);
+        {
             lv_obj_t *knob = ha_control_toggle_get_knob(instance->control);
             lv_obj_t *icon = knob ? lv_obj_get_child(knob, 0) : NULL;
             if (icon) {

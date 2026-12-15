@@ -6,6 +6,7 @@
     --screen-text-secondary: rgba(20, 20, 20, 1);
     --screen-tile-background: rgba(255, 255, 255, 1);
     --screen-tile-border: rgba(224, 224, 224, 1);
+    --screen-divider-color: rgba(0, 0, 0, 0.12);
     --screen-page-indicator: rgba(28, 28, 30, 0.25);
     --screen-page-indicator-active: #1c1c1e;
     --screen-badge-background: #e3e3e3;
@@ -37,6 +38,11 @@
     --screen-tone-danger-background: rgba(241, 82, 75, 0.18);
     --screen-tone-blue-color: #2196f3;
     --screen-tone-blue-background: rgba(68, 140, 203, 0.22);
+    --screen-energy-grid-consumption-color: #488fc2;
+    --screen-energy-grid-return-color: #8353d1;
+    --screen-energy-battery-in-color: #f06292;
+    --screen-energy-battery-out-color: #4db6ac;
+    --screen-energy-gas-color: #8e021b;
     --screen-tone-cyan-color: #00bcd4;
     --screen-tone-cyan-background: rgba(68, 140, 203, 0.22);
     --screen-tone-ha-orange-color: #ff9800;

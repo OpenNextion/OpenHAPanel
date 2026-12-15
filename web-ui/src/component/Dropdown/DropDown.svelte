@@ -1,11 +1,13 @@
 <script lang="ts">
     import { _ } from 'svelte-i18n';
-    import { tick, type Snippet } from 'svelte';
+    import { flushSync, tick, type Snippet } from 'svelte';
     import SvgIcon from '../Icon/SvgIcon.svelte';
+    import { fillMobileMenu } from './mobileMenuLayout';
 
     interface Option {
         label: string
         value: any
+        disabled?: boolean
     }
 
     interface DropDownProps {
@@ -23,6 +25,10 @@
         searchPlaceholder: string
         noOptionsText: string
         onsearch: (value: string) => void
+        placement: 'top' | 'bottom'
+        showSearchInput: boolean
+        keyboardNavigation: boolean
+        mobileMenuBoundary: string
     }
 
     let {
@@ -40,17 +46,26 @@
         searchPlaceholder = '',
         noOptionsText = '',
         onsearch,
+        placement = 'bottom',
+        showSearchInput = true,
+        keyboardNavigation = false,
+        mobileMenuBoundary,
     }: Partial<DropDownProps> = $props();
 
     let selectedLabel = $derived.by(() => options.find(option => option.value === value)?.label ?? value);
     let expanded = $state(false);
     let menuElement = $state<HTMLUListElement>();
     let searchInput = $state<HTMLInputElement>();
+    let triggerElement = $state<HTMLButtonElement>();
 
     $effect(() => {
         if (!expanded) return;
         void tick().then(() => {
-            searchInput?.focus();
+            if (searchInput) searchInput.focus({ preventScroll: Boolean(menuElement?.hasAttribute('data-mobile-menu')) });
+            else if (keyboardNavigation) {
+                const options = navigableOptions();
+                (options.find((option) => option.classList.contains('active')) ?? options[0] ?? menuElement)?.focus();
+            }
             menuElement?.querySelector<HTMLElement>('.dropdown-item.active')?.scrollIntoView({ block: 'nearest' });
         });
     });
@@ -66,28 +81,71 @@
         onsearch?.(value);
     }
 
-    const handleSelected = (event: MouseEvent, _value: any) => {
+    function navigableOptions() {
+        return Array.from(menuElement?.querySelectorAll<HTMLElement>('.dropdown-item:not(.disabled)') ?? []);
+    }
+
+    function handleMenuKeydown(event: KeyboardEvent) {
+        if (!keyboardNavigation) return;
+        if (event.key === 'Escape' || event.key === 'Tab') {
+            if (event.key === 'Escape') event.preventDefault();
+            flushSync(() => { expanded = false; });
+            triggerElement?.focus();
+            return;
+        }
+        const inputTarget = (event.target as HTMLElement)?.tagName === 'INPUT';
+        if (inputTarget && !['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+        const options = navigableOptions();
+        if (!options.length) return;
+        const index = options.findIndex((option) => option === menuElement?.ownerDocument.activeElement);
+        let nextIndex: number;
+        if (event.key === 'ArrowDown') nextIndex = index < 0 ? 0 : (index + 1) % options.length;
+        else if (event.key === 'ArrowUp') nextIndex = index < 0 ? options.length - 1 : (index - 1 + options.length) % options.length;
+        else if (event.key === 'Home') nextIndex = 0;
+        else if (event.key === 'End') nextIndex = options.length - 1;
+        else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            options[index < 0 ? 0 : index].click();
+            return;
+        } else return;
+        event.preventDefault();
+        options[nextIndex].focus();
+        options[nextIndex].scrollIntoView({ block: 'nearest' });
+    }
+
+    const handleSelected = (event: Event, _value: any, optionDisabled = false) => {
         event.preventDefault();
         event.stopPropagation();
+        if (disabled || optionDisabled) return;
         const prevValue = value;
         expanded = false;
+        if (keyboardNavigation) triggerElement?.focus();
         if (prevValue === _value) return;
         value = _value;
         onchange?.(_value, prevValue);
     };
 </script>
 
-<div class="dropdown" class:disabled class:search-in-menu={searchable && searchInMenu && !!children}>
+<div class="dropdown" class:disabled class:opens-up={placement === 'top'} class:search-in-menu={searchable && searchInMenu && !!children}>
     {#if searchable}
         {#if children && (searchInMenu || !expanded)}
             <button
+                bind:this={triggerElement}
                 {id}
                 class="dropdown-trigger custom-searchable-trigger"
                 type="button"
                 aria-expanded={expanded}
                 aria-label={ariaLabel}
+                aria-haspopup={keyboardNavigation ? 'listbox' : undefined}
+                aria-controls={keyboardNavigation && id ? `${id}-menu` : undefined}
                 {disabled}
                 onclick={searchInMenu ? () => (expanded = !expanded) : openSearch}
+                onkeydown={(event) => {
+                    if (keyboardNavigation && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+                        event.preventDefault();
+                        expanded = true;
+                    }
+                }}
             >
                 {@render children()}
             </button>
@@ -121,7 +179,7 @@
                     </button>
                 {/if}
                 <button type="button" class="searchable-arrow arrow" aria-label={ariaLabel} {disabled} onclick={() => (expanded = !expanded)}>
-                    <SvgIcon name="arrowRight.svg" />
+                    <SvgIcon name="mdi:menu-down" />
                 </button>
             </div>
         {/if}
@@ -139,8 +197,8 @@
                 {@render children()}
             </div>
             <div class="h-100 d-flex align-items-center justify-content-center arrow">
-                <i class="d-flex" style="color: var(--body-text-color-grey);">
-                    <SvgIcon name="arrow.svg" />
+                <i class="d-flex">
+                    <SvgIcon name="mdi:menu-down" />
                 </i>
             </div>
         </button>
@@ -154,12 +212,14 @@
             onclick={() => (expanded = !expanded)}
         >
             { selectedLabel }
+            <span class="arrow" aria-hidden="true"><SvgIcon name="mdi:menu-down" /></span>
         </button>
     {/if}
     {#if expanded}
         <button
             class="dropdown-shadow"
             type="button"
+            tabindex={keyboardNavigation ? -1 : undefined}
             aria-label={$_('common.closeDropdown')}
             onclick={(event) => {
                 event.preventDefault();
@@ -167,8 +227,8 @@
                 expanded = false;
             }}
         ></button>
-        <ul bind:this={menuElement} id={id ? `${id}-menu` : undefined} class="show w-100 dropdown-menu">
-            {#if searchable && searchInMenu}
+        <ul bind:this={menuElement} use:fillMobileMenu={{ boundary: mobileMenuBoundary, trigger: triggerElement }} id={id ? `${id}-menu` : undefined} class="show w-100 dropdown-menu" role={keyboardNavigation ? 'listbox' : undefined} aria-label={keyboardNavigation ? ariaLabel : undefined} tabindex="-1" onkeydown={handleMenuKeydown}>
+            {#if searchable && searchInMenu && showSearchInput}
                 <li class="dropdown-search" role="none">
                     <div class="dropdown-search-field">
                         <SvgIcon name="mdi:magnify" />
@@ -201,7 +261,7 @@
                 </li>
             {/if}
             {#each options as option, index (`${option.label}-${index}`)}
-                <li class="dropdown-item" class:active={option.value === value} onclick={(event) => handleSelected(event, option.value)} data-value={option.value} role="none">
+                <li class="dropdown-item" class:active={option.value === value} class:disabled={option.disabled} onclick={(event) => handleSelected(event, option.value, option.disabled)} data-value={option.value} role={keyboardNavigation ? 'option' : 'none'} aria-selected={keyboardNavigation ? option.value === value : undefined} aria-disabled={option.disabled || undefined} tabindex="-1">
                     {#if optionSnippet}
                         {@render optionSnippet(option, option.value === value)}
                     {:else}
@@ -265,12 +325,16 @@
         flex: 0 0 auto;
         font-size: 1rem;
     }
+    .searchable-arrow {
+        color: var(--secondary-text-color, var(--body-text-color-grey, var(--bs-secondary-color)));
+    }
     .searchable-arrow :global(.sf-icon) {
+        font-size: 1.25rem;
         transition: transform 0.25s;
-        transform: rotate(90deg);
+        transform: rotate(0deg);
     }
     .searchable-trigger[aria-expanded="true"] .searchable-arrow :global(.sf-icon) {
-        transform: rotate(-90deg);
+        transform: rotate(180deg);
     }
     .dropdown-toggle {
         &::after {
@@ -279,8 +343,9 @@
         .arrow {
             :global {
                 .sf-icon {
+                    font-size: 1.25rem;
                     transition: transform 0.25s;
-                    transform: rotate(180deg);
+                    transform: rotate(0deg);
                 }
             }
         }
@@ -288,7 +353,7 @@
             .arrow {
                 :global {
                     .sf-icon {
-                        transform: rotate(0deg);
+                        transform: rotate(180deg);
                     }
                 }
             }
@@ -297,7 +362,13 @@
             width: calc(100% - 1rem);
         }
         .arrow {
+            display: inline-flex;
             width: 1rem;
+            flex: 0 0 auto;
+            align-items: center;
+            justify-content: center;
+            vertical-align: middle;
+            color: var(--secondary-text-color, var(--body-text-color-grey, var(--bs-secondary-color)));
         }
     }
     .dropdown-shadow {
@@ -323,6 +394,11 @@
         overflow: auto;
         overscroll-behavior: contain;
     }
+    &.search-in-menu.opens-up .dropdown-menu {
+        top: auto;
+        bottom: 100%;
+        margin-bottom: 0;
+    }
     .dropdown-search {
         position: sticky;
         top: 0;
@@ -341,7 +417,7 @@
         border-radius: 0.625rem;
     }
     .dropdown-search-field:focus-within {
-        border-color: var(--primary-button-bg);
+        border-color: var(--dropdown-focus-color, var(--primary-button-bg));
     }
     .dropdown-search-field > :global(.sf-icon) {
         flex: 0 0 auto;

@@ -8,6 +8,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "littlefs.h"
+#include "screen_schema.h"
 #include "screen_validate.h"
 
 static const char *TAG = "screen";
@@ -167,6 +168,31 @@ static esp_err_t screen_add_unique_entity_id(char ***entity_ids,
     return ESP_OK;
 }
 
+/* Collection keys may legitimately be empty, in which case the card belongs
+ * to the implicit default collection. Empty keys must therefore be tracked as
+ * a distinct entry rather than dropped like empty entity ids. */
+static esp_err_t screen_add_unique_collection_key(char ***keys_out,
+                                                  size_t *key_count_out,
+                                                  const char *key)
+{
+    if (!key || screen_entity_id_exists(*keys_out, *key_count_out, key)) {
+        return ESP_OK;
+    }
+
+    char **resized = realloc(*keys_out,
+                             (*key_count_out + 1) * sizeof(**keys_out));
+    if (!resized) {
+        return ESP_ERR_NO_MEM;
+    }
+    *keys_out = resized;
+    resized[*key_count_out] = strdup(key);
+    if (!resized[*key_count_out]) {
+        return ESP_ERR_NO_MEM;
+    }
+    (*key_count_out)++;
+    return ESP_OK;
+}
+
 static esp_err_t screen_collect_entities_from_array(const cJSON *items,
                                                     char ***entity_ids,
                                                     size_t *entity_id_count)
@@ -234,6 +260,110 @@ esp_err_t screen_get_configured_entity_ids(char ***entity_ids_out,
         *entity_id_count_out = 0;
     }
     return err;
+}
+
+static esp_err_t screen_get_card_type_count(const char *type_name,
+                                            size_t *card_count_out)
+{
+    if (!type_name || !card_count_out) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    *card_count_out = 0;
+
+    SemaphoreHandle_t lock = screen_get_config_lock();
+    if (!lock) {
+        return ESP_ERR_NO_MEM;
+    }
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+    cJSON *config = screen_load_config_locked();
+    if (!config) {
+        xSemaphoreGiveRecursive(lock);
+        return ESP_FAIL;
+    }
+
+    const cJSON *screens = cJSON_GetObjectItemCaseSensitive(config, "screens");
+    const cJSON *screen = NULL;
+    cJSON_ArrayForEach(screen, screens) {
+        const cJSON *cards = cJSON_GetObjectItemCaseSensitive(screen, "cards");
+        const cJSON *card = NULL;
+        cJSON_ArrayForEach(card, cards) {
+            const cJSON *type = cJSON_GetObjectItemCaseSensitive(card, "type");
+            if (cJSON_IsString(type) && type->valuestring &&
+                strcmp(type->valuestring, type_name) == 0) {
+                (*card_count_out)++;
+            }
+        }
+    }
+
+    cJSON_Delete(config);
+    xSemaphoreGiveRecursive(lock);
+    return ESP_OK;
+}
+
+esp_err_t screen_get_energy_sources_table_card_count(size_t *card_count_out)
+{
+    return screen_get_card_type_count(
+        SCREEN_CARD_TYPE_NAME_ENERGY_SOURCES_TABLE, card_count_out);
+}
+
+esp_err_t screen_get_energy_distribution_card_count(size_t *card_count_out)
+{
+    return screen_get_card_type_count(
+        SCREEN_CARD_TYPE_NAME_ENERGY_DISTRIBUTION, card_count_out);
+}
+
+esp_err_t screen_get_energy_collection_keys(
+    char ***keys_out, size_t *key_count_out)
+{
+    if (!keys_out || !key_count_out) return ESP_ERR_INVALID_ARG;
+    *keys_out = NULL;
+    *key_count_out = 0;
+    SemaphoreHandle_t lock = screen_get_config_lock();
+    if (!lock) return ESP_ERR_NO_MEM;
+    xSemaphoreTakeRecursive(lock, portMAX_DELAY);
+    cJSON *config = screen_load_config_locked();
+    if (!config) {
+        xSemaphoreGiveRecursive(lock);
+        return ESP_FAIL;
+    }
+    esp_err_t err = ESP_OK;
+    const cJSON *screens = cJSON_GetObjectItemCaseSensitive(config, "screens");
+    const cJSON *screen = NULL;
+    cJSON_ArrayForEach(screen, screens) {
+        const cJSON *cards = cJSON_GetObjectItemCaseSensitive(screen, "cards");
+        const cJSON *card = NULL;
+        cJSON_ArrayForEach(card, cards) {
+            const cJSON *type = cJSON_GetObjectItemCaseSensitive(card, "type");
+            if (!cJSON_IsString(type) || !type->valuestring ||
+                strncmp(type->valuestring, "energy-", strlen("energy-")) != 0) {
+                continue;
+            }
+            const cJSON *data = cJSON_GetObjectItemCaseSensitive(card, "data");
+            const cJSON *key = cJSON_GetObjectItemCaseSensitive(data,
+                                                                 "collection_key");
+            const char *value = cJSON_IsString(key) && key->valuestring &&
+                                key->valuestring[0]
+                                    ? key->valuestring
+                                    : "";
+            err = screen_add_unique_collection_key(keys_out, key_count_out,
+                                                  value);
+            if (err != ESP_OK) break;
+        }
+        if (err != ESP_OK) break;
+    }
+    cJSON_Delete(config);
+    xSemaphoreGiveRecursive(lock);
+    if (err != ESP_OK) {
+        screen_free_entity_ids(*keys_out, *key_count_out);
+        *keys_out = NULL;
+        *key_count_out = 0;
+    }
+    return err;
+}
+
+void screen_free_energy_collection_keys(char **keys, size_t key_count)
+{
+    screen_free_entity_ids(keys, key_count);
 }
 
 static bool screen_entity_id_matches(const char *entity_id,

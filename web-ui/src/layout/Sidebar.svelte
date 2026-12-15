@@ -1,6 +1,6 @@
 <script lang="ts">
     import { _ } from 'svelte-i18n';
-    import { link } from 'svelte-spa-router';
+    import { link } from '@/utils/spaNavigation';
     import active from 'svelte-spa-router/active';
     import SvgIcon from '@/component/Icon/SvgIcon.svelte';
     import LanDeviceSwitcher from '@/component/LanDeviceSwitcher/LanDeviceSwitcher.svelte';

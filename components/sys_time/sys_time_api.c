@@ -41,6 +41,38 @@ int sys_time_get_time_info(timezone_info_t *info)
     return 0;
 }
 
+bool sys_time_local_wall_to_utc(time_t local_wall_time, time_t *utc_time)
+{
+    if (!utc_time) return false;
+
+    timezone_info_t timezone = {0};
+    (void)sys_time_get_time_info(&timezone);
+    int32_t offset = timezone.utc_office;
+    if (timezone.has_dst && timezone.next_dst > 0) {
+        const time_t candidate = local_wall_time - offset;
+        if (candidate >= 0 && (uint64_t)candidate >= timezone.next_dst) {
+            offset = timezone.next_utc_office;
+        }
+    }
+    *utc_time = local_wall_time - offset;
+    return true;
+}
+
+bool sys_time_utc_to_local_wall(time_t utc_time, time_t *local_wall_time)
+{
+    if (!local_wall_time) return false;
+
+    timezone_info_t timezone = {0};
+    (void)sys_time_get_time_info(&timezone);
+    int32_t offset = timezone.utc_office;
+    if (timezone.has_dst && timezone.next_dst > 0 && utc_time >= 0 &&
+        (uint64_t)utc_time >= timezone.next_dst) {
+        offset = timezone.next_utc_office;
+    }
+    *local_wall_time = utc_time + offset;
+    return true;
+}
+
 /**
  * @brief Gets the system run time in milliseconds since system start.
  *
@@ -151,6 +183,25 @@ static int32_t sys_time_get_time_offset_by_utc(time_t raw_time)
         }
     }
     return sys_time_timezone_info.utc_office;
+}
+
+int32_t sys_time_get_utc_offset_at(time_t utc_time)
+{
+    return sys_time_get_time_offset_by_utc(utc_time);
+}
+
+time_t sys_time_local_wall_to_utc_near(time_t local_wall_time,
+                                       time_t reference_utc_time)
+{
+    time_t utc_time = local_wall_time -
+        sys_time_get_time_offset_by_utc(reference_utc_time);
+    for (int i = 0; i < 3; i++) {
+        time_t adjusted = local_wall_time -
+            sys_time_get_time_offset_by_utc(utc_time);
+        if (adjusted == utc_time) break;
+        utc_time = adjusted;
+    }
+    return utc_time;
 }
 
 static int32_t sys_time_get_current_time_offset(void)
